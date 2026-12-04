@@ -9,6 +9,7 @@ bun dev          # Start dev server (Vite), on :8080
 bun build        # Production build (Cloudflare Workers target)
 bun lint         # ESLint
 bun format       # Prettier write
+bun test         # Unit tests (Bun's runner, src/**/*.test.ts)
 bun test:e2e     # Playwright (visual-snapshot + functional), against e2e/
 
 bun db:start     # Start the local Supabase stack (Docker)
@@ -18,7 +19,7 @@ bun db:status    # Print local URLs and keys
 bun db:diff      # Schema drift: local migrations vs the linked hosted project
 ```
 
-No unit-test suite is configured. There is no single-test command.
+`bun test` runs the unit tests: Bun's built-in runner, scoped to `src/` by `bunfig.toml` (unscoped it would also match the Playwright `*.spec.ts` files in `e2e/`). Tests sit next to their module as `*.test.ts` and cover pure logic only, e.g. `src/lib/offloader-tree.test.ts`. Run one file with `bun test src/lib/offloader-tree.test.ts`. Test files start with `/// <reference types="bun" />` rather than adding `bun` to `tsconfig.json`'s `types`, which would put Bun's globals into browser code.
 
 ## Architecture
 
