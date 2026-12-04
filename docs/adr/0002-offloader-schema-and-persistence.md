@@ -47,7 +47,8 @@ reused as-is from every other table in this schema — no deviation there.
 
 **`ON DELETE CASCADE` on `parent_id`.** Matches every existing child-table FK
 in this schema (e.g. `fitness_lifts.day_id ... ON DELETE CASCADE`). The app
-layer still blocks deleting a parent with an un-done child (see below), so
+layer still blocks deleting a parent with un-done work anywhere beneath it
+(see below — a direct-children check is not enough for this), so
 this only fires once that gate has already passed, or on a bulk
 account/user-data wipe — it's a safety net against orphaned rows, not a way
 to bypass the gate.
@@ -78,12 +79,26 @@ SELECT EXISTS (
 );
 ```
 
-**Why a direct-children-only check is sufficient.** Marking an item done is
+**Why a direct-children-only check is sufficient.** _(Amended in #46 —
+this paragraph's argument doesn't hold; see below.)_ Marking an item done is
 gated by this exact same rule, so an item can only ever reach `done = true`
 once its own children are themselves done or removed. By induction, a done
 child can never have an un-done descendant — so checking only direct
 children at each call site is enough; the invariant holds transitively
 through the whole subtree without a recursive query anywhere.
+
+**Amendment (#46): delete checks the whole subtree.** The induction above
+only constrains the moment an item _becomes_ done. Nothing stops a done item
+from acquiring an un-done child afterwards: replying to it creates one, and
+un-marking one of its children turns a done child back into an un-done one.
+So `P → C (done) → G (un-done)` is reachable, P's direct children are all
+done, and with `ON DELETE CASCADE` a direct-only delete gate would let P's
+delete through and silently destroy G. `deleteOffloaderItem` therefore walks
+the subtree one tier per query and rejects if anything beneath the item is
+un-done. The **done** gate stays direct-children-only: marking P done while
+G is outstanding loses nothing, and that rule is what the UI states. Both
+replying to a done item and un-marking a done item with un-done children
+remain allowed — blocking either would trap the user.
 
 **No stored `depth` column.** Depth is derived client-side from the
 `parent_id` chain when the flat item list is loaded — storing it would be
@@ -119,8 +134,9 @@ toggleOffloaderItemDone(input: { id: string; done: boolean }): Promise<void>
 // rejects with a validation error if any direct child has done = false.
 
 deleteOffloaderItem(input: { id: string }): Promise<void>
-// Runs the same direct-children gate query regardless of the target's own
-// done state; rejects if any direct child has done = false.
+// Regardless of the target's own done state, rejects if any descendant at
+// any depth has done = false (amended in #46 from direct children only —
+// see "Amendment (#46)" above).
 
 reorderOffloaderItem(input: {
   id: string;

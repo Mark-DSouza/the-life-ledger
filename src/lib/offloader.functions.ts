@@ -37,9 +37,10 @@ function toItem(row: OffloaderItemRow): OffloaderItem {
   };
 }
 
-/** Direct-children-only gate: an item can be marked done or deleted only once
- * every direct child is itself done or removed. Marking done is gated by
- * this same rule, so a done item can never have an un-done descendant. */
+/** The done gate: an item can be marked done only once every *direct* child
+ * is done or removed. Mirrored client-side by `hasUndoneChildren` in
+ * offloader-tree.ts. Says nothing about deeper descendants — see
+ * `hasUndoneDescendants` for why delete can't use it. */
 async function hasUndoneChildren(supabase: DB, userId: string, id: string): Promise<boolean> {
   const { data, error } = await supabase
     .from("offloader_items")
@@ -50,6 +51,27 @@ async function hasUndoneChildren(supabase: DB, userId: string, id: string): Prom
     .limit(1);
   if (error) throw error;
   return (data?.length ?? 0) > 0;
+}
+
+/** The delete gate: whether anything beneath `id`, at any depth, is un-done.
+ * Direct children aren't enough, because parent_id is ON DELETE CASCADE and
+ * a done child can still have un-done children (a reply to a done item, or
+ * an un-marked grandchild) — so a direct-only check would let the delete go
+ * through and the cascade quietly destroy unfinished work. Walks one tier
+ * per query; mirrored client-side by `idsWithUndoneDescendants`. */
+async function hasUndoneDescendants(supabase: DB, userId: string, id: string): Promise<boolean> {
+  let frontier = [id];
+  while (frontier.length) {
+    const { data, error } = await supabase
+      .from("offloader_items")
+      .select("id, done")
+      .eq("user_id", userId)
+      .in("parent_id", frontier);
+    if (error) throw error;
+    if ((data ?? []).some((row) => !row.done)) return true;
+    frontier = (data ?? []).map((row) => row.id);
+  }
+  return false;
 }
 
 // Position arithmetic must be exact. Postgres `numeric` is arbitrary-
@@ -236,6 +258,18 @@ export const createOffloaderItem = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
+    // The parent_id foreign key is checked without RLS, so on its own it
+    // would accept another user's item id as a parent. Scope it to ours.
+    if (data.parentId !== null) {
+      const { data: parent, error: parentErr } = await supabase
+        .from("offloader_items")
+        .select("id")
+        .eq("id", data.parentId)
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (parentErr) throw parentErr;
+      if (!parent) throw new Error("Parent item not found");
+    }
     const position = await nextPosition(supabase, userId, data.parentId);
     const { data: row, error } = await supabase
       .from("offloader_items")
@@ -282,7 +316,7 @@ export const deleteOffloaderItem = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ id: IdSchema }).parse(input))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    if (await hasUndoneChildren(supabase, userId, data.id)) {
+    if (await hasUndoneDescendants(supabase, userId, data.id)) {
       throw new Error("Blocked: has un-done sub-tasks");
     }
     const { error } = await supabase

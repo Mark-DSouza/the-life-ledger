@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { clearOffloaderItems } from "./offload-helpers";
+import { clearOffloaderItems, seedOffloaderItems } from "./offload-helpers";
 import { AUTH_FILE } from "./global-setup";
 
 test.use({ storageState: AUTH_FILE });
@@ -30,4 +30,40 @@ test("single root item, no children", async ({ page }) => {
   // plain text node, so this asserts on the input's value, not getByText.
   await expect(page.locator("li input")).toHaveValue("Buy groceries");
   await expect(page.locator("main")).toHaveScreenshot("offload-single-item.png");
+});
+
+test("multi-level nested thread", async ({ page }) => {
+  await seedOffloaderItems([
+    {
+      content: "Redo the kitchen backsplash",
+      children: [
+        {
+          content: "Pick tile pattern",
+          children: [
+            { content: "Measure wall dimensions", done: true },
+            { content: "Order sample tiles", children: [{ content: "Check the delivery date" }] },
+          ],
+        },
+        { content: "Buy grout and spacers" },
+      ],
+    },
+    { content: "Read 'The Mom Test'" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(7);
+  await expect(page.locator("main")).toHaveScreenshot("offload-nested-thread.png");
+});
+
+test("done item with an un-done child, gating visible", async ({ page }) => {
+  // Reachable in the app by replying to an item after marking it done.
+  await seedOffloaderItems([
+    {
+      content: "Ship the release",
+      done: true,
+      children: [{ content: "Write the changelog" }],
+    },
+  ]);
+  await page.goto("/offload");
+  await expect(page.getByRole("button", { name: "Delete Ship the release" })).toBeDisabled();
+  await expect(page.locator("main")).toHaveScreenshot("offload-done-gated.png");
 });
