@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { clearOffloaderItems } from "./offload-helpers";
+import { clearOffloaderItems, renderedTree, seedOffloaderItems } from "./offload-helpers";
 import { AUTH_FILE } from "./global-setup";
 
 test.use({ storageState: AUTH_FILE });
@@ -105,4 +105,157 @@ test("capturing right after a reload doesn't lose pre-existing items", async ({ 
     .locator("li input")
     .evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
   expect(values.sort()).toEqual(["Existing A", "Existing B", "Existing C", "Just captured"].sort());
+});
+
+const BLOCKED = "Blocked: has un-done sub-tasks";
+
+/** Opens the reply form under `parent`, types `content`, submits with Enter
+ * and waits for the create to land. */
+async function reply(page: Page, parent: string, content: string) {
+  await page.getByRole("button", { name: `Reply to ${parent}`, exact: true }).click();
+  await page.getByLabel(`Sub-task under ${parent}`, { exact: true }).fill(content);
+  const created = waitForServerFnResponse(page);
+  await page.keyboard.press("Enter");
+  await created;
+}
+
+test("replying nests a child under its parent, to any depth, and persists", async ({ page }) => {
+  await page.goto("/offload");
+  await page.getByLabel("Capture a new item").fill("Plan the trip");
+  const created = waitForServerFnResponse(page);
+  await page.getByRole("button", { name: "Add" }).click();
+  await created;
+
+  await reply(page, "Plan the trip", "Book flights");
+  await reply(page, "Book flights", "Compare airlines");
+  await reply(page, "Compare airlines", "Check baggage fees");
+  await reply(page, "Plan the trip", "Find a hotel");
+
+  const expected = [
+    [1, "Plan the trip"],
+    [2, "Book flights"],
+    [3, "Compare airlines"],
+    [4, "Check baggage fees"],
+    [2, "Find a hotel"],
+  ];
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+
+  await page.reload();
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+});
+
+test("the chevron collapses a subtree in place and expands it again", async ({ page }) => {
+  await seedOffloaderItems([
+    {
+      content: "Root",
+      children: [{ content: "Child", children: [{ content: "Grandchild" }] }],
+    },
+    { content: "Other root" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(4);
+
+  await page.getByRole("button", { name: "Collapse Root", exact: true }).click();
+  await expect
+    .poll(() => renderedTree(page))
+    .toEqual([
+      [1, "Root"],
+      [1, "Other root"],
+    ]);
+
+  await page.getByRole("button", { name: "Expand Root", exact: true }).click();
+  await expect
+    .poll(() => renderedTree(page))
+    .toEqual([
+      [1, "Root"],
+      [2, "Child"],
+      [3, "Grandchild"],
+      [1, "Other root"],
+    ]);
+});
+
+test("done is blocked while a direct child is un-done, then toggles once it isn't", async ({
+  page,
+}) => {
+  await seedOffloaderItems([
+    { content: "Parent", children: [{ content: "Done child", done: true }, { content: "Child" }] },
+  ]);
+  await page.goto("/offload");
+
+  const markParent = page.getByRole("button", { name: "Mark Parent complete", exact: true });
+  await expect(markParent).toBeDisabled();
+  await expect(markParent).toHaveAttribute("title", BLOCKED);
+
+  const childDone = waitForServerFnResponse(page);
+  await page.getByRole("button", { name: "Mark Child complete", exact: true }).click();
+  await childDone;
+  await expect(markParent).toBeEnabled();
+  await expect(markParent).not.toHaveAttribute("title", BLOCKED);
+
+  const parentDone = waitForServerFnResponse(page);
+  await markParent.click();
+  expect((await parentDone).ok()).toBe(true);
+  const parentIsDone = page.getByRole("button", { name: "Mark Parent incomplete", exact: true });
+  await expect(parentIsDone).toBeVisible();
+
+  await page.reload();
+  await expect(parentIsDone).toBeVisible();
+});
+
+test("delete is blocked while a direct child is un-done, then deletes once it isn't", async ({
+  page,
+}) => {
+  await seedOffloaderItems([{ content: "Parent", children: [{ content: "Child" }] }]);
+  await page.goto("/offload");
+
+  const deleteParent = page.getByRole("button", { name: "Delete Parent", exact: true });
+  await expect(deleteParent).toBeDisabled();
+  await expect(deleteParent).toHaveAttribute("title", BLOCKED);
+
+  // Removing the un-done child unblocks the gate just as finishing it would.
+  const childDeleted = waitForServerFnResponse(page);
+  await page.getByRole("button", { name: "Delete Child", exact: true }).click();
+  await childDeleted;
+  await expect(deleteParent).toBeEnabled();
+
+  const parentDeleted = waitForServerFnResponse(page);
+  await deleteParent.click();
+  expect((await parentDeleted).ok()).toBe(true);
+  await expect(page.locator("li")).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByText("Nothing offloaded yet")).toBeVisible();
+});
+
+test("delete stays blocked by an un-done grandchild under a done child", async ({ page }) => {
+  // Regression: a direct-children-only delete gate let this delete through,
+  // and parent_id's ON DELETE CASCADE then destroyed the un-done grandchild.
+  await seedOffloaderItems([
+    {
+      content: "Parent",
+      children: [{ content: "Done child", done: true, children: [{ content: "Grandchild" }] }],
+    },
+  ]);
+  await page.goto("/offload");
+
+  const deleteParent = page.getByRole("button", { name: "Delete Parent", exact: true });
+  await expect(deleteParent).toBeDisabled();
+  await expect(deleteParent).toHaveAttribute("title", BLOCKED);
+  // Done is still governed by direct children only, and the one child is done.
+  await expect(
+    page.getByRole("button", { name: "Mark Parent complete", exact: true }),
+  ).toBeEnabled();
+
+  const grandchildDone = waitForServerFnResponse(page);
+  await page.getByRole("button", { name: "Mark Grandchild complete", exact: true }).click();
+  await grandchildDone;
+  await expect(deleteParent).toBeEnabled();
+
+  const parentDeleted = waitForServerFnResponse(page);
+  await deleteParent.click();
+  expect((await parentDeleted).ok()).toBe(true);
+  await expect(page.locator("li")).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByText("Nothing offloaded yet")).toBeVisible();
 });
