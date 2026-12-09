@@ -3,10 +3,13 @@ import { describe, expect, test } from "bun:test";
 import {
   flattenTree,
   getDescendantIds,
+  getProjection,
   hasUndoneChildren,
   hideCollapsed,
   idsWithUndoneDescendants,
+  moveItem,
   nextSiblingPosition,
+  positionBetween,
   type TreeNode,
 } from "./offloader-tree";
 
@@ -185,5 +188,139 @@ describe("nextSiblingPosition", () => {
 
   test("is 1 for the first child, matching the server's append", () => {
     expect(nextSiblingPosition(items, "b1ii")).toBe(1);
+  });
+});
+
+describe("positionBetween", () => {
+  test("is the midpoint of two neighbours", () => {
+    expect(positionBetween(1, 2)).toBe(1.5);
+  });
+
+  test("goes one past the last sibling when dropped at the end", () => {
+    expect(positionBetween(3, null)).toBe(4);
+  });
+
+  test("goes one before the first sibling when dropped at the start", () => {
+    expect(positionBetween(null, 0)).toBe(-1);
+  });
+
+  test("is 0 in an empty sibling group, as the server's computeMidpoint is", () => {
+    expect(positionBetween(null, null)).toBe(0);
+  });
+});
+
+describe("getProjection", () => {
+  const INDENT = 28;
+  // The list as rendered while `activeId` is dragged: its own subtree is
+  // folded away exactly as a collapsed one is, so none of it is droppable.
+  const dragRows = (activeId: string, collapsed: string[] = []) =>
+    hideCollapsed(flattenTree(items), new Set([...collapsed, activeId]));
+  const project = (activeId: string, overId: string, offsetX = 0, collapsed: string[] = []) =>
+    getProjection(dragRows(activeId, collapsed), items, activeId, overId, offsetX, INDENT);
+
+  test("dropped above its sibling, an item reorders within its tier", () => {
+    expect(project("a2", "a1")).toEqual({
+      depth: 1,
+      parentId: "a",
+      beforeSiblingId: null,
+      afterSiblingId: "a1",
+    });
+  });
+
+  test("dragged three indents left, a depth-3 item is promoted to a root after its thread", () => {
+    expect(project("b1ii", "b1ii", -3 * INDENT)).toEqual({
+      depth: 0,
+      parentId: null,
+      beforeSiblingId: "b",
+      afterSiblingId: null,
+    });
+  });
+
+  test("dragged into another thread and one indent right, an item becomes a first child there", () => {
+    // a2 (carrying a2x) dropped just below b1, nudged one tier deeper.
+    expect(project("a2", "b1", INDENT)).toEqual({
+      depth: 2,
+      parentId: "b1",
+      beforeSiblingId: null,
+      afterSiblingId: "b1i",
+    });
+  });
+
+  test("an offset of under half an indent changes nothing", () => {
+    expect(project("a2", "a1", INDENT / 2 - 1)?.depth).toBe(1);
+    expect(project("a2", "a1", -(INDENT / 2 - 1))?.depth).toBe(1);
+  });
+
+  test("depth is clamped to one below the row above the slot", () => {
+    expect(project("a1", "a1", 10 * INDENT)).toMatchObject({ depth: 1, parentId: "a" });
+  });
+
+  test("depth is clamped to no shallower than the row below the slot", () => {
+    // a1 stays above a2, so it can't leave a's children.
+    expect(project("a1", "a1", -10 * INDENT)).toMatchObject({ depth: 1, parentId: "a" });
+  });
+
+  test("dropped below a deep subtree at a shallow depth, the parent is found by walking back up", () => {
+    expect(project("a1", "b1ii")).toEqual({
+      depth: 1,
+      parentId: "b",
+      beforeSiblingId: "b1",
+      afterSiblingId: null,
+    });
+  });
+
+  test("an item's own descendants are not drop slots", () => {
+    expect(project("a", "a2x")).toBeNull();
+    expect(project("b", "b1ii")).toBeNull();
+  });
+
+  test("a sibling hidden inside a collapsed subtree is still the next neighbour", () => {
+    // b collapsed: dropping a1 under b, as its first visible child, must land
+    // before b's hidden b1, not collide with it at the same position.
+    expect(project("a1", "b", 0, ["b"])).toEqual({
+      depth: 1,
+      parentId: "b",
+      beforeSiblingId: null,
+      afterSiblingId: "b1",
+    });
+  });
+});
+
+describe("moveItem", () => {
+  const order = (list: TreeNode[]) =>
+    flattenTree(list).map((r) => `${"  ".repeat(r.depth)}${r.id}`);
+
+  test("reparenting carries the whole subtree, keeping its shape", () => {
+    const moved = moveItem(items, "a2", {
+      parentId: "b1",
+      beforeSiblingId: null,
+      afterSiblingId: "b1i",
+    });
+    expect(order(moved)).toEqual([
+      "a",
+      "  a1",
+      "b",
+      "  b1",
+      "    a2",
+      "      a2x",
+      "    b1i",
+      "      b1ii",
+    ]);
+  });
+
+  test("reordering lands the item between the named siblings", () => {
+    const moved = moveItem(items, "a2", {
+      parentId: "a",
+      beforeSiblingId: null,
+      afterSiblingId: "a1",
+    });
+    expect(order(moved).slice(0, 4)).toEqual(["a", "  a2", "    a2x", "  a1"]);
+    expect(moved.find((i) => i.id === "a2")?.position).toBe(-1);
+  });
+
+  test("leaves the input untouched", () => {
+    const before = structuredClone(items);
+    moveItem(items, "a2", { parentId: null, beforeSiblingId: "b", afterSiblingId: null });
+    expect(items).toEqual(before);
   });
 });

@@ -114,3 +114,110 @@ export function nextSiblingPosition(items: TreeNode[], parentId: string | null):
   }
   return max + 1;
 }
+
+/** Where an in-flight drag would put the active item: its new depth and
+ * parent, and the siblings it would land between — the arguments
+ * `reorderOffloaderItem`/`reparentOffloaderItem` take. */
+export type Projection = {
+  depth: number;
+  parentId: string | null;
+  beforeSiblingId: string | null;
+  afterSiblingId: string | null;
+};
+
+/**
+ * Projects a drag of `activeId` over `overId`, `offsetX` pixels sideways, in
+ * the dnd-kit sortable-tree manner: the vertical slot comes from the row
+ * being hovered, the depth from the horizontal offset in `indentWidth`
+ * steps, clamped to what the neighbours in that slot allow.
+ *
+ * `rows` is the list as rendered for the drag, and must already leave out
+ * the active item's descendants (`hideCollapsed` with the active id added
+ * to the collapsed set does that). That omission is what makes dropping an
+ * item into its own subtree impossible: a descendant is never a slot, so
+ * there is nothing to reject. Hovering an id that isn't in `rows` projects
+ * nothing. `items` is the full list, so a sibling hidden inside a collapsed
+ * subtree still counts as a neighbour.
+ */
+export function getProjection<T extends TreeNode>(
+  rows: Flat<T>[],
+  items: TreeNode[],
+  activeId: string,
+  overId: string,
+  offsetX: number,
+  indentWidth: number,
+): Projection | null {
+  const activeIndex = rows.findIndex((r) => r.id === activeId);
+  const overIndex = rows.findIndex((r) => r.id === overId);
+  if (activeIndex === -1 || overIndex === -1) return null;
+  const active = rows[activeIndex];
+
+  // The list with the active row lifted out; dropping it into the hovered
+  // slot puts it between others[overIndex - 1] and others[overIndex].
+  const others = rows.filter((_, i) => i !== activeIndex);
+  const previous = others[overIndex - 1];
+  const next = others[overIndex];
+  const maxDepth = previous ? previous.depth + 1 : 0;
+  const minDepth = next ? next.depth : 0;
+  const wanted = active.depth + Math.round(offsetX / indentWidth);
+  const depth = Math.min(Math.max(wanted, minDepth), maxDepth);
+
+  // Walking back up from the slot, the first row at `depth` is the sibling
+  // just before it; a row shallower than `depth` first means there is none,
+  // and that row is the parent. Rows are depth-first, so it is depth - 1.
+  let parentId: string | null = null;
+  let before: Flat<T> | null = null;
+  for (let i = overIndex - 1; i >= 0; i--) {
+    const row = others[i];
+    if (row.depth === depth) {
+      before = row;
+      parentId = row.parentId;
+      break;
+    }
+    if (row.depth < depth) {
+      parentId = row.id;
+      break;
+    }
+  }
+
+  let after: TreeNode | null = null;
+  for (const item of items) {
+    if (item.parentId !== parentId || item.id === activeId) continue;
+    if (before && item.position <= before.position) continue;
+    if (!after || item.position < after.position) after = item;
+  }
+
+  return {
+    depth,
+    parentId,
+    beforeSiblingId: before?.id ?? null,
+    afterSiblingId: after?.id ?? null,
+  };
+}
+
+/** The optimistic local side of a drop: one item gets a new parent and a
+ * position between the named siblings, and nothing else changes — its
+ * descendants point at it by id, so the subtree moves with it as is. */
+export function moveItem<T extends TreeNode>(
+  items: T[],
+  id: string,
+  to: Omit<Projection, "depth">,
+): T[] {
+  const positionOf = (siblingId: string | null) =>
+    items.find((i) => i.id === siblingId)?.position ?? null;
+  const position = positionBetween(positionOf(to.beforeSiblingId), positionOf(to.afterSiblingId));
+  return items.map((i) => (i.id === id ? { ...i, parentId: to.parentId, position } : i));
+}
+
+/** Where a moved item lands between its new neighbours' positions (null for
+ * no neighbour on that side), for the optimistic update. Mirrors the
+ * server's `computeMidpoint` exactly, and is exact in floating point too:
+ * positions start as integers and only ever halve or step by one, so each
+ * is a dyadic rational a double holds without rounding until well past the
+ * server's renormalize threshold of 20 decimal places (20 halvings). */
+export function positionBetween(before: number | null, after: number | null): number {
+  if (before !== null && after !== null) return (before + after) / 2;
+  if (before !== null) return before + 1;
+  if (after !== null) return after - 1;
+  return 0;
+}
