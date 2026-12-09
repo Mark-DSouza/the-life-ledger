@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { clearOffloaderItems, seedOffloaderItems } from "./offload-helpers";
+import { clearOffloaderItems, dragOver, seedOffloaderItems } from "./offload-helpers";
 import { AUTH_FILE } from "./global-setup";
 
 test.use({ storageState: AUTH_FILE });
@@ -66,4 +66,23 @@ test("done item with an un-done child, gating visible", async ({ page }) => {
   await page.goto("/offload");
   await expect(page.getByRole("button", { name: "Delete Ship the release" })).toBeDisabled();
   await expect(page.locator("main")).toHaveScreenshot("offload-done-gated.png");
+});
+
+test("item mid-drag, projected one tier deeper into another thread", async ({ page }) => {
+  await seedOffloaderItems([
+    {
+      content: "Plan the trip",
+      children: [{ content: "Book flights", children: [{ content: "Compare airlines" }] }],
+    },
+    { content: "Renew passport", children: [{ content: "Find the old one" }] },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(5);
+
+  // Held, not dropped: the slot row re-indented to the projected depth,
+  // the carried subtree folded away, and the overlay ghost under the pointer.
+  await dragOver(page, "Book flights", "Find the old one", 28);
+  await expect(page.getByText("+1 carried")).toBeVisible();
+  await expect(page.locator("main")).toHaveScreenshot("offload-mid-drag.png");
+  await page.mouse.up();
 });

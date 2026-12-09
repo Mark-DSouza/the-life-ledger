@@ -1,5 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
-import { clearOffloaderItems, renderedTree, seedOffloaderItems } from "./offload-helpers";
+import {
+  clearOffloaderItems,
+  dragOver,
+  dragRow,
+  renderedTree,
+  seedOffloaderItems,
+  storedPositions,
+} from "./offload-helpers";
 import { AUTH_FILE } from "./global-setup";
 
 test.use({ storageState: AUTH_FILE });
@@ -258,4 +265,134 @@ test("delete stays blocked by an un-done grandchild under a done child", async (
 
   await page.reload();
   await expect(page.getByText("Nothing offloaded yet")).toBeVisible();
+});
+
+test("dragging reorders an item within its tier, and persists", async ({ page }) => {
+  await seedOffloaderItems([{ content: "First" }, { content: "Second" }, { content: "Third" }]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(3);
+
+  const moved = waitForServerFnResponse(page);
+  await dragRow(page, "Third", "First");
+  expect((await moved).ok()).toBe(true);
+
+  const expected = [
+    [1, "Third"],
+    [1, "First"],
+    [1, "Second"],
+  ];
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+  await page.reload();
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+});
+
+test("a drop into a gap bisected past 20 decimal places renumbers the sibling group", async ({
+  page,
+}) => {
+  // As if First and Second had been bisected between twenty times already.
+  await seedOffloaderItems([
+    { content: "First", position: "0" },
+    { content: "Second", position: "0.00000000000000000001" },
+    { content: "Third", position: "1" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(3);
+
+  // Up onto Second lands above it, between First and Second: a midpoint
+  // with 21 decimal places, so the group is renumbered first.
+  const moved = waitForServerFnResponse(page);
+  await dragRow(page, "Third", "Second");
+  expect((await moved).ok()).toBe(true);
+
+  const expected = [
+    [1, "First"],
+    [1, "Third"],
+    [1, "Second"],
+  ];
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+  expect(await storedPositions()).toEqual({ First: "0", Third: "0.5", Second: "1" });
+  await page.reload();
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+});
+
+test("dragging a parent into another thread carries its whole subtree, and persists", async ({
+  page,
+}) => {
+  await seedOffloaderItems([
+    {
+      content: "Alpha",
+      children: [
+        {
+          content: "Alpha child",
+          children: [{ content: "Alpha grandchild", children: [{ content: "Alpha leaf" }] }],
+        },
+      ],
+    },
+    { content: "Beta", children: [{ content: "Beta child" }] },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(6);
+
+  // Down onto "Beta child" lands just below it, at its depth: a second
+  // child of Beta.
+  const moved = waitForServerFnResponse(page);
+  await dragRow(page, "Alpha child", "Beta child");
+  expect((await moved).ok()).toBe(true);
+
+  const expected = [
+    [1, "Alpha"],
+    [1, "Beta"],
+    [2, "Beta child"],
+    [2, "Alpha child"],
+    [3, "Alpha grandchild"],
+    [4, "Alpha leaf"],
+  ];
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+  await page.reload();
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+});
+
+test("dragging a nested item left promotes it to a root thread, and persists", async ({ page }) => {
+  await seedOffloaderItems([
+    { content: "Alpha", children: [{ content: "Alpha child", children: [{ content: "Leaf" }] }] },
+    { content: "Beta" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(4);
+
+  // Same slot, one and a half indents left: past the half-indent rounding.
+  const moved = waitForServerFnResponse(page);
+  await dragRow(page, "Alpha child", "Alpha child", -42);
+  expect((await moved).ok()).toBe(true);
+
+  const expected = [
+    [1, "Alpha"],
+    [1, "Alpha child"],
+    [2, "Leaf"],
+    [1, "Beta"],
+  ];
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+  await page.reload();
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+});
+
+test("an item's own descendants are never offered as a place to drop it", async ({ page }) => {
+  await seedOffloaderItems([
+    { content: "Parent", children: [{ content: "Child", children: [{ content: "Grandchild" }] }] },
+    { content: "Other" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(4);
+
+  await dragOver(page, "Parent", "Other");
+  // Mid-drag, the subtree travels with the item instead of being rows to
+  // hover: neither descendant is rendered as a drop slot.
+  await expect
+    .poll(() => renderedTree(page))
+    .toEqual([
+      [1, "Parent"],
+      [1, "Other"],
+    ]);
+  await expect(page.getByText("+2 carried")).toBeVisible();
+  await page.mouse.up();
 });

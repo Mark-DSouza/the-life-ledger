@@ -35,6 +35,7 @@ async function rest(
   if (!res.ok) {
     throw new Error(`${init.method} ${path} failed: ${res.status} ${await res.text()}`);
   }
+  return res;
 }
 
 /** Wipes every offloader_items row for the dedicated e2e test user, so each
@@ -45,7 +46,15 @@ export async function clearOffloaderItems() {
   await rest(session, `offloader_items?user_id=eq.${session.user.id}`, { method: "DELETE" });
 }
 
-export type SeedItem = { content: string; done?: boolean; children?: SeedItem[] };
+/** `position` defaults to the item's index among its siblings. A string is
+ * sent as is, so Postgres stores a long decimal exactly rather than as the
+ * double a JSON number would round it to. */
+export type SeedItem = {
+  content: string;
+  done?: boolean;
+  position?: number | string;
+  children?: SeedItem[];
+};
 
 /** Writes a whole thread in one insert, for specs whose subject is what a
  * tree *looks like* or how its gating behaves rather than how it was built
@@ -65,12 +74,58 @@ export async function seedOffloaderItems(roots: SeedItem[]) {
         parent_id: parentId,
         content: item.content,
         done: item.done ?? false,
-        position,
+        position: item.position ?? position,
       });
       walk(item.children ?? [], id);
     });
   walk(roots, null);
   await rest(session, "offloader_items", { method: "POST", body: rows });
+}
+
+/** Every item's stored `position` as Postgres prints it, keyed by content.
+ * Read as text, since a JSON number would round a long decimal to a double. */
+export async function storedPositions(): Promise<Record<string, string>> {
+  const session = loadTestUserSession();
+  const res = await rest(
+    session,
+    `offloader_items?user_id=eq.${session.user.id}&select=content,position::text`,
+    { method: "GET" },
+  );
+  const rows = (await res.json()) as { content: string; position: string }[];
+  return Object.fromEntries(rows.map((r) => [r.content, r.position]));
+}
+
+/** Picks `from` up by its drag handle with the mouse — the PointerSensor
+ * path, not the keyboard one — and moves it until its row sits over `to`'s
+ * row, `offsetX` pixels sideways (one indent is 28px), leaving the button
+ * held. Pass `to === from` to hold the slot and change only the depth.
+ *
+ * dnd-kit picks the hovered row by whose centre the dragged row's centre is
+ * closest to, and moves the dragged row by exactly the pointer's travel, so
+ * lining the two handles up lines the two rows up. Moving onto a row from
+ * above lands below it, and from below lands above it. */
+export async function dragOver(page: Page, from: string, to: string, offsetX = 0) {
+  const handle = (content: string) =>
+    page.getByRole("button", { name: `Drag ${content}`, exact: true });
+  const start = await handle(from).boundingBox();
+  if (!start) throw new Error(`No drag handle for "${from}"`);
+  const x = start.x + start.width / 2;
+  const y = start.y + start.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  // Past the 4px activation distance, so the drag is live.
+  await page.mouse.move(x, y + 6, { steps: 3 });
+  // Picking a row up folds its subtree away, moving every row below it, so
+  // the target is only measured now.
+  const target = await handle(to).boundingBox();
+  if (!target) throw new Error(`No drag handle for "${to}"`);
+  await page.mouse.move(x + offsetX, target.y + target.height / 2, { steps: 12 });
+}
+
+/** `dragOver`, then lets go. */
+export async function dragRow(page: Page, from: string, to: string, offsetX = 0) {
+  await dragOver(page, from, to, offsetX);
+  await page.mouse.up();
 }
 
 /** Every rendered row as `[depth, content]`, in display order. Depth comes
