@@ -159,12 +159,35 @@ async function renormalizeSiblings(supabase: DB, userId: string, parentId: strin
   const { data, error } =
     parentId === null ? await base.is("parent_id", null) : await base.eq("parent_id", parentId);
   if (error) throw error;
-  await Promise.all(
+  // supabase-js resolves with `{ error }` rather than rejecting, so
+  // Promise.all alone would let a failed write pass as a success.
+  const results = await Promise.all(
     (data ?? []).map((row, i) =>
       supabase.from("offloader_items").update({ position: i }).eq("id", row.id),
     ),
   );
+  const failed = results.find((r) => r.error);
+  if (failed?.error) throw failed.error;
 }
+
+/** The parent_id foreign key is checked without RLS, so on its own it would
+ * accept another user's item id as a parent. Scope it to the caller's. */
+async function assertOwnItem(supabase: DB, userId: string, id: string) {
+  const { data, error } = await supabase
+    .from("offloader_items")
+    .select("id")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("Parent item not found");
+}
+
+/** What a move reports back. `renormalized` means the sibling group was
+ * renumbered to make room, so every sibling's position changed, not just
+ * the moved item's — the client's optimistic copy is stale and must be
+ * reloaded. Otherwise the client's own `positionBetween` already matches. */
+export type MoveResult = { renormalized: boolean };
 
 /** Server-computed midpoint position between two (client-named, not
  * client-trusted-for-position) neighbor rows, matching the client's local
@@ -176,7 +199,7 @@ async function computeMidpoint(
   parentId: string | null,
   beforeSiblingId: string | null,
   afterSiblingId: string | null,
-): Promise<number> {
+): Promise<{ position: number; renormalized: boolean }> {
   const neighborIds = [beforeSiblingId, afterSiblingId].filter((x): x is string => x !== null);
   const positions = new Map<string, string>();
   if (neighborIds.length) {
@@ -206,9 +229,16 @@ async function computeMidpoint(
 
   if (mid.scale > MAX_POSITION_DECIMAL_DIGITS) {
     await renormalizeSiblings(supabase, userId, parentId);
-    return computeMidpoint(supabase, userId, parentId, beforeSiblingId, afterSiblingId);
+    const retry = await computeMidpoint(
+      supabase,
+      userId,
+      parentId,
+      beforeSiblingId,
+      afterSiblingId,
+    );
+    return { position: retry.position, renormalized: true };
   }
-  return asPositionValue(mid);
+  return { position: asPositionValue(mid), renormalized: false };
 }
 
 /** Defense-in-depth backstop behind client-side drag validation: walks
@@ -258,18 +288,7 @@ export const createOffloaderItem = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    // The parent_id foreign key is checked without RLS, so on its own it
-    // would accept another user's item id as a parent. Scope it to ours.
-    if (data.parentId !== null) {
-      const { data: parent, error: parentErr } = await supabase
-        .from("offloader_items")
-        .select("id")
-        .eq("id", data.parentId)
-        .eq("user_id", userId)
-        .maybeSingle();
-      if (parentErr) throw parentErr;
-      if (!parent) throw new Error("Parent item not found");
-    }
+    if (data.parentId !== null) await assertOwnItem(supabase, userId, data.parentId);
     const position = await nextPosition(supabase, userId, data.parentId);
     const { data: row, error } = await supabase
       .from("offloader_items")
@@ -338,7 +357,7 @@ export const reorderOffloaderItem = createServerFn({ method: "POST" })
       })
       .parse(input),
   )
-  .handler(async ({ data, context }) => {
+  .handler(async ({ data, context }): Promise<MoveResult> => {
     const { supabase, userId } = context;
     const { data: item, error: itemErr } = await supabase
       .from("offloader_items")
@@ -348,7 +367,7 @@ export const reorderOffloaderItem = createServerFn({ method: "POST" })
       .single();
     if (itemErr) throw itemErr;
 
-    const position = await computeMidpoint(
+    const { position, renormalized } = await computeMidpoint(
       supabase,
       userId,
       item.parent_id,
@@ -361,6 +380,7 @@ export const reorderOffloaderItem = createServerFn({ method: "POST" })
       .eq("id", data.id)
       .eq("user_id", userId);
     if (error) throw error;
+    return { renormalized };
   });
 
 export const reparentOffloaderItem = createServerFn({ method: "POST" })
@@ -375,20 +395,20 @@ export const reparentOffloaderItem = createServerFn({ method: "POST" })
       })
       .parse(input),
   )
-  .handler(async ({ data, context }) => {
+  .handler(async ({ data, context }): Promise<MoveResult> => {
     const { supabase, userId } = context;
 
     if (data.newParentId === data.id) {
       throw new Error("Cannot reparent an item onto itself");
     }
-    if (
-      data.newParentId !== null &&
-      (await isSelfOrDescendant(supabase, userId, data.newParentId, data.id))
-    ) {
-      throw new Error("Cannot reparent an item under its own descendant");
+    if (data.newParentId !== null) {
+      await assertOwnItem(supabase, userId, data.newParentId);
+      if (await isSelfOrDescendant(supabase, userId, data.newParentId, data.id)) {
+        throw new Error("Cannot reparent an item under its own descendant");
+      }
     }
 
-    const position = await computeMidpoint(
+    const { position, renormalized } = await computeMidpoint(
       supabase,
       userId,
       data.newParentId,
@@ -401,4 +421,5 @@ export const reparentOffloaderItem = createServerFn({ method: "POST" })
       .eq("id", data.id)
       .eq("user_id", userId);
     if (error) throw error;
+    return { renormalized };
   });
