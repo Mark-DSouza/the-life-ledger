@@ -128,6 +128,26 @@ export async function dragRow(page: Page, from: string, to: string, offsetX = 0)
   await page.mouse.up();
 }
 
+/** Every node the tree diagram draws, as `[depth, content, parent's
+ * content]` (null parent for a root), in drawing order. Depth counts from 1,
+ * as `renderedTree`'s does. Content comes from the node's <title>, since its
+ * visible label may be truncated. */
+export function renderedDiagram(page: Page) {
+  return page
+    .getByRole("region", { name: "Tree diagram" })
+    .locator("[data-node-id]")
+    .evaluateAll((els) => {
+      const contentOf = new Map(
+        els.map((el) => [el.getAttribute("data-node-id"), el.querySelector("title")!.textContent]),
+      );
+      return els.map((el) => [
+        Number(el.getAttribute("data-depth")) + 1,
+        contentOf.get(el.getAttribute("data-node-id")),
+        contentOf.get(el.getAttribute("data-parent-id")) ?? null,
+      ]);
+    });
+}
+
 /** Every rendered row as `[depth, content]`, in display order. Depth comes
  * from the row's `aria-level` (1 = root); content from its InlineEdit
  * input's value, since item text is never a plain text node. */

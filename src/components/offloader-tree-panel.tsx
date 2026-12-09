@@ -1,0 +1,220 @@
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { Minus, Plus, RotateCcw } from "lucide-react";
+import { layoutTree } from "@/lib/offloader-layout";
+import { zoomAround, type View } from "@/lib/pan-zoom";
+import type { OffloaderTree } from "@/lib/use-offloader-tree";
+import { cn } from "@/lib/utils";
+
+// The "Distrowatch classic" diagram: thin dot nodes, smooth bezier branch
+// lines, tiers flowing left to right, no time axis.
+const TIER_WIDTH = 130;
+const ROW_HEIGHT = 28;
+/** Room around the drawn points, and to the right of the deepest tier for
+ * its labels. */
+const PADDING = 16;
+const LABEL_ROOM = TIER_WIDTH;
+const LABEL_CHARS = 18;
+
+const DEFAULT_VIEW: View = { x: 0, y: 0, scale: 1 };
+/** One zoom-button press. */
+const ZOOM_STEP = 1.2;
+
+function truncate(s: string, n: number) {
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+}
+
+/** Drag-to-pan and wheel zoom over a frame whose content is moved by a CSS
+ * transform. `zoomBy` is exported for the on-screen buttons, which zoom
+ * about the frame's centre. */
+function usePanZoom() {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState(DEFAULT_VIEW);
+  const pan = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+
+  // A native listener, because React's wheel handler is passive and can't
+  // stop the page scrolling under the zoom.
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = frame.getBoundingClientRect();
+      const origin = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      setView((v) => zoomAround(v, Math.exp(-e.deltaY * 0.0015), origin));
+    };
+    frame.addEventListener("wheel", onWheel, { passive: false });
+    return () => frame.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const zoomBy = (factor: number) => {
+    const frame = frameRef.current;
+    const origin = frame ? { x: frame.clientWidth / 2, y: frame.clientHeight / 2 } : { x: 0, y: 0 };
+    setView((v) => zoomAround(v, factor, origin));
+  };
+
+  const handlers = {
+    onPointerDown(e: PointerEvent<HTMLDivElement>) {
+      if (e.button !== 0 || pan.current) return;
+      pan.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove(e: PointerEvent<HTMLDivElement>) {
+      const p = pan.current;
+      if (!p || p.pointerId !== e.pointerId) return;
+      const dx = e.clientX - p.x;
+      const dy = e.clientY - p.y;
+      pan.current = { ...p, x: e.clientX, y: e.clientY };
+      setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+    },
+    onPointerUp(e: PointerEvent<HTMLDivElement>) {
+      if (pan.current?.pointerId === e.pointerId) pan.current = null;
+    },
+    onPointerCancel(e: PointerEvent<HTMLDivElement>) {
+      if (pan.current?.pointerId === e.pointerId) pan.current = null;
+    },
+  };
+
+  return { frameRef, view, handlers, zoomBy, reset: () => setView(DEFAULT_VIEW) };
+}
+
+/** The tree diagram: the same items as the list, from the same tree-state
+ * instance, drawn left to right. Mid-drag it draws the drop's projected
+ * result (`diagramRows`), so the branches move before the item lands. */
+export function OffloaderTreePanel({ tree }: { tree: OffloaderTree }) {
+  const { diagramRows, drag, loading } = tree;
+  const layout = useMemo(
+    () => layoutTree(diagramRows, { tierWidth: TIER_WIDTH, rowHeight: ROW_HEIGHT }),
+    [diagramRows],
+  );
+  const { frameRef, view, handlers, zoomBy, reset } = usePanZoom();
+
+  return (
+    <section
+      aria-label="Tree diagram"
+      className="flex flex-col rounded-xl border border-border bg-gradient-card p-4"
+    >
+      <div className="mb-3 flex items-baseline justify-between">
+        <h2 className="text-sm font-semibold">Tree</h2>
+        <span className="text-xs text-tertiary" aria-live="polite">
+          {Math.round(view.scale * 100)}%
+        </span>
+      </div>
+
+      <div className="relative h-[28rem] overflow-hidden rounded-lg border border-border bg-card">
+        <div
+          ref={frameRef}
+          {...handlers}
+          // Pointer drags here pan rather than scroll; #50's pinch hooks in here too.
+          className="absolute inset-0 cursor-grab touch-none select-none active:cursor-grabbing"
+        >
+          {loading ? null : layout.nodes.length === 0 ? (
+            <div className="grid h-full place-items-center text-sm text-tertiary">
+              The tree draws itself as you add items.
+            </div>
+          ) : (
+            <div
+              style={{
+                transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+                transformOrigin: "0 0",
+              }}
+            >
+              <svg
+                width={layout.width + LABEL_ROOM + PADDING * 2}
+                height={layout.height + PADDING * 2}
+                className="block overflow-visible"
+              >
+                <g transform={`translate(${PADDING}, ${PADDING})`}>
+                  {layout.edges.map((e) => {
+                    const midX = (e.x1 + e.x2) / 2;
+                    return (
+                      <path
+                        key={e.childId}
+                        d={`M ${e.x1} ${e.y1} C ${midX} ${e.y1}, ${midX} ${e.y2}, ${e.x2} ${e.y2}`}
+                        fill="none"
+                        className="stroke-primary-light"
+                        strokeOpacity={0.6}
+                        strokeWidth={1.5}
+                      />
+                    );
+                  })}
+                  {layout.nodes.map((node) => {
+                    const isActive = node.id === drag?.activeId;
+                    return (
+                      <g
+                        key={node.id}
+                        data-node-id={node.id}
+                        data-parent-id={node.parentId ?? undefined}
+                        data-depth={node.depth}
+                        transform={`translate(${node.x}, ${node.y})`}
+                      >
+                        <title>{node.content}</title>
+                        <circle
+                          r={isActive ? 6 : 4}
+                          className="fill-primary-muted"
+                          opacity={node.done ? 0.4 : 1}
+                        />
+                        <text
+                          x={9}
+                          y={4}
+                          fontSize={11}
+                          // A halo in the backdrop's colour, painted under the
+                          // glyphs, so a branch passing behind a label is cut
+                          // away around it rather than struck through it.
+                          paintOrder="stroke"
+                          strokeWidth={4}
+                          strokeLinejoin="round"
+                          // Done is dimmed, not struck through: the halo would
+                          // paint over a line-through too.
+                          className={cn(
+                            "fill-current stroke-card",
+                            node.done ? "text-tertiary" : "text-foreground",
+                          )}
+                        >
+                          {truncate(node.content, LABEL_CHARS)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              </svg>
+            </div>
+          )}
+        </div>
+
+        <div className="absolute bottom-2 right-2 flex flex-col gap-1 rounded-md border border-border bg-card p-1">
+          <ZoomButton label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)}>
+            <Plus className="h-3.5 w-3.5" />
+          </ZoomButton>
+          <ZoomButton label="Zoom out" onClick={() => zoomBy(1 / ZOOM_STEP)}>
+            <Minus className="h-3.5 w-3.5" />
+          </ZoomButton>
+          <ZoomButton label="Reset view" onClick={reset}>
+            <RotateCcw className="h-3.5 w-3.5" />
+          </ZoomButton>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ZoomButton({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="grid h-7 w-7 place-items-center rounded text-tertiary hover:bg-muted hover:text-foreground"
+    >
+      {children}
+    </button>
+  );
+}

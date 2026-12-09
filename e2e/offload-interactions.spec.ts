@@ -3,6 +3,7 @@ import {
   clearOffloaderItems,
   dragOver,
   dragRow,
+  renderedDiagram,
   renderedTree,
   seedOffloaderItems,
   storedPositions,
@@ -395,4 +396,47 @@ test("an item's own descendants are never offered as a place to drop it", async 
     ]);
   await expect(page.getByText("+2 carried")).toBeVisible();
   await page.mouse.up();
+});
+
+test("a reparent drag in the list redraws the tree diagram live, mid-drag and after the drop", async ({
+  page,
+}) => {
+  await seedOffloaderItems([
+    { content: "Alpha", children: [{ content: "Alpha child", children: [{ content: "Leaf" }] }] },
+    { content: "Beta", children: [{ content: "Beta child" }] },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(5);
+  await expect
+    .poll(() => renderedDiagram(page))
+    .toEqual([
+      [1, "Alpha", null],
+      [2, "Alpha child", "Alpha"],
+      [3, "Leaf", "Alpha child"],
+      [1, "Beta", null],
+      [2, "Beta child", "Beta"],
+    ]);
+  // Survives in-page updates, but not a reload.
+  await page.evaluate(() => ((window as unknown as { sameDocument: boolean }).sameDocument = true));
+
+  // Down onto "Beta child" lands just below it: a second child of Beta.
+  // While the button is still held, the diagram already draws the item —
+  // with the subtree it carries — under its projected parent.
+  const expected = [
+    [1, "Alpha", null],
+    [1, "Beta", null],
+    [2, "Beta child", "Beta"],
+    [2, "Alpha child", "Beta"],
+    [3, "Leaf", "Alpha child"],
+  ];
+  await dragOver(page, "Alpha child", "Beta child");
+  await expect.poll(() => renderedDiagram(page)).toEqual(expected);
+
+  const moved = waitForServerFnResponse(page);
+  await page.mouse.up();
+  expect((await moved).ok()).toBe(true);
+  await expect.poll(() => renderedDiagram(page)).toEqual(expected);
+  expect(
+    await page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument),
+  ).toBe(true);
 });

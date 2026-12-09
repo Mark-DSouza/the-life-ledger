@@ -68,6 +68,44 @@ test("done item with an un-done child, gating visible", async ({ page }) => {
   await expect(page.locator("main")).toHaveScreenshot("offload-done-gated.png");
 });
 
+test("tree diagram zoomed in and panned", async ({ page }) => {
+  await seedOffloaderItems([
+    {
+      content: "Redo the kitchen backsplash",
+      children: [
+        {
+          content: "Pick tile pattern",
+          children: [
+            { content: "Measure wall dimensions", done: true },
+            { content: "Order sample tiles", children: [{ content: "Check the delivery date" }] },
+          ],
+        },
+        { content: "Buy grout and spacers" },
+      ],
+    },
+    { content: "Read 'The Mom Test'" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(7);
+
+  const diagram = page.getByRole("region", { name: "Tree diagram" });
+  await diagram.getByRole("button", { name: "Zoom in" }).click();
+  await diagram.getByRole("button", { name: "Zoom in" }).click();
+  await expect(diagram.getByText("144%")).toBeVisible();
+
+  // Zooming about the centre pushed the roots off the top-left edge; drag
+  // the canvas down and to the right to bring them back.
+  const box = (await diagram.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 100, y + 120, { steps: 8 });
+  await page.mouse.up();
+
+  await expect(diagram).toHaveScreenshot("offload-tree-zoomed-panned.png");
+});
+
 test("item mid-drag, projected one tier deeper into another thread", async ({ page }) => {
   await seedOffloaderItems([
     {

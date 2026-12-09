@@ -29,54 +29,58 @@ import {
 import { PageHeader } from "@/components/require-auth";
 import { InlineEdit } from "@/components/inline-edit";
 import { Button } from "@/components/ui/button";
-import { useOffloaderItems } from "@/lib/use-offloader-items";
+import { OffloaderTreePanel } from "@/components/offloader-tree-panel";
+import { INDENT_WIDTH, useOffloaderTree, type OffloaderTree } from "@/lib/use-offloader-tree";
 import {
-  flattenTree,
   getDescendantIds,
-  getProjection,
   hasUndoneChildren,
-  hideCollapsed,
   idsWithUndoneDescendants,
   type Flat,
 } from "@/lib/offloader-tree";
 import type { OffloaderItem } from "@/lib/offloader.functions";
 import { cn } from "@/lib/utils";
 
-/** Horizontal step per tier, and the unit the drag projection turns a
- * sideways drag offset into depth with. */
-const INDENT_WIDTH = 28;
-
 const BLOCKED_TITLE = "Blocked: has un-done sub-tasks";
 
-type Drag = { activeId: string; overId: string | null; offsetX: number };
-
 export function OffloaderPage() {
-  const { items, loading, isPending, addItem, editContent, setDone, deleteItem, move } =
-    useOffloaderItems();
-  const [draft, setDraft] = useState("");
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const [replyingTo, setReplyingTo] = useState<string | null>(null);
-  const [drag, setDrag] = useState<Drag | null>(null);
+  // One instance, read by both panels: that sharing is what keeps them in sync.
+  const tree = useOffloaderTree();
+  return (
+    <>
+      <PageHeader
+        title="Offload"
+        subtitle="Dump a stray task or thought without derailing into a full section."
+      />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <OffloaderListPanel tree={tree} />
+        <OffloaderTreePanel tree={tree} />
+      </div>
+    </>
+  );
+}
 
-  const flat = useMemo(() => flattenTree(items), [items]);
-  // While dragging, the active item's subtree is folded away exactly as a
-  // collapsed one is: it travels with the item rather than being a set of
-  // places to drop it. getProjection relies on that to make dropping an
-  // item into its own subtree impossible rather than merely rejected.
-  const rows = useMemo(() => {
-    const folded = drag ? new Set(collapsed).add(drag.activeId) : collapsed;
-    return hideCollapsed(flat, folded);
-  }, [flat, collapsed, drag]);
+function OffloaderListPanel({ tree }: { tree: OffloaderTree }) {
+  const {
+    items,
+    flat,
+    rows,
+    collapsed,
+    drag,
+    projection,
+    loading,
+    isPending,
+    addItem,
+    editContent,
+    setDone,
+    deleteItem,
+    toggleCollapsed,
+    expand,
+  } = tree;
+  const [draft, setDraft] = useState("");
+  const [replyingTo, setReplyingTo] = useState<string | null>(null);
+
   const parentIds = useMemo(() => new Set(items.map((i) => i.parentId)), [items]);
   const deleteBlockedIds = useMemo(() => idsWithUndoneDescendants(items), [items]);
-
-  const projection = useMemo(
-    () =>
-      drag?.overId
-        ? getProjection(rows, items, drag.activeId, drag.overId, drag.offsetX, INDENT_WIDTH)
-        : null,
-    [rows, items, drag],
-  );
   const activeItem = drag ? flat.find((i) => i.id === drag.activeId) : undefined;
   const carriedCount = useMemo(
     () => (drag ? getDescendantIds(items, drag.activeId).size : 0),
@@ -90,36 +94,11 @@ export function OffloaderPage() {
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const drop = () => {
-    if (drag && projection) {
-      const { parentId, beforeSiblingId, afterSiblingId } = projection;
-      move(drag.activeId, { parentId, beforeSiblingId, afterSiblingId });
-      // Dropped into a collapsed thread, it would vanish on release.
-      if (parentId !== null) expand(parentId);
-    }
-    setDrag(null);
-  };
-
   const submit = () => {
     if (!draft.trim() || loading) return;
     addItem(null, draft);
     setDraft("");
   };
-
-  const toggleCollapsed = (id: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-
-  const expand = (id: string) =>
-    setCollapsed((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
 
   const submitReply = (parentId: string, content: string) => {
     addItem(parentId, content);
@@ -129,108 +108,96 @@ export function OffloaderPage() {
   };
 
   return (
-    <>
-      <PageHeader
-        title="Offload"
-        subtitle="Dump a stray task or thought without derailing into a full section."
-      />
+    <section aria-label="List" className="rounded-xl border border-border bg-gradient-card p-4">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+        className="mb-4 flex items-center gap-2"
+      >
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="What's on your mind?"
+          aria-label="Capture a new item"
+          disabled={loading}
+          className="flex-1 rounded-md border border-border bg-card px-3 py-2 text-sm placeholder:text-tertiary focus:border-primary/40 focus:outline-none disabled:opacity-50"
+        />
+        <Button type="submit" size="sm" disabled={!draft.trim() || loading}>
+          <Plus className="h-3.5 w-3.5" /> Add
+        </Button>
+      </form>
 
-      <div className="rounded-xl border border-border bg-gradient-card p-4">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-          className="mb-4 flex items-center gap-2"
+      {loading ? (
+        <div className="py-8 text-center text-sm text-tertiary">Loading…</div>
+      ) : items.length === 0 ? (
+        <div className="py-8 text-center text-sm text-tertiary">
+          Nothing offloaded yet — dump your first stray task above.
+        </div>
+      ) : (
+        <DndContext
+          // A fixed id keeps dnd-kit's generated aria ids stable across SSR
+          // and hydration.
+          id="offloader-list"
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={({ active }) => tree.startDrag(String(active.id))}
+          onDragMove={({ delta }) => tree.dragTo(delta.x)}
+          onDragOver={({ over }) => tree.dragOver(over ? String(over.id) : null)}
+          onDragEnd={tree.drop}
+          onDragCancel={tree.cancelDrag}
         >
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="What's on your mind?"
-            aria-label="Capture a new item"
-            disabled={loading}
-            className="flex-1 rounded-md border border-border bg-card px-3 py-2 text-sm placeholder:text-tertiary focus:border-primary/40 focus:outline-none disabled:opacity-50"
-          />
-          <Button type="submit" size="sm" disabled={!draft.trim() || loading}>
-            <Plus className="h-3.5 w-3.5" /> Add
-          </Button>
-        </form>
+          <SortableContext items={rows.map((r) => r.id)} strategy={verticalListSortingStrategy}>
+            <ul className="space-y-1">
+              {rows.map((item) => (
+                <ItemRow
+                  key={item.id}
+                  item={item}
+                  depth={item.id === drag?.activeId && projection ? projection.depth : item.depth}
+                  hasChildren={parentIds.has(item.id)}
+                  isCollapsed={collapsed.has(item.id) || item.id === drag?.activeId}
+                  // The server gates only the move *to* done, so un-marking a
+                  // done item that has since gained an un-done child stays allowed.
+                  doneBlocked={!item.done && hasUndoneChildren(items, item.id)}
+                  deleteBlocked={deleteBlockedIds.has(item.id)}
+                  pending={isPending(item.id)}
+                  isReplying={replyingTo === item.id}
+                  onToggleCollapsed={() => toggleCollapsed(item.id)}
+                  onToggleDone={() => setDone(item.id, !item.done)}
+                  onEdit={(v) => editContent(item.id, v)}
+                  onDelete={() => deleteItem(item.id)}
+                  onStartReply={() => setReplyingTo(item.id)}
+                  onCancelReply={() => setReplyingTo(null)}
+                  onSubmitReply={(content) => submitReply(item.id, content)}
+                />
+              ))}
+            </ul>
+          </SortableContext>
 
-        {loading ? (
-          <div className="py-8 text-center text-sm text-tertiary">Loading…</div>
-        ) : items.length === 0 ? (
-          <div className="py-8 text-center text-sm text-tertiary">
-            Nothing offloaded yet — dump your first stray task above.
-          </div>
-        ) : (
-          <DndContext
-            // A fixed id keeps dnd-kit's generated aria ids stable across SSR
-            // and hydration.
-            id="offloader-list"
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragStart={({ active }) => {
-              const id = String(active.id);
-              setDrag({ activeId: id, overId: id, offsetX: 0 });
-            }}
-            onDragMove={({ delta }) => setDrag((d) => d && { ...d, offsetX: delta.x })}
-            onDragOver={({ over }) =>
-              setDrag((d) => d && { ...d, overId: over ? String(over.id) : null })
-            }
-            onDragEnd={drop}
-            onDragCancel={() => setDrag(null)}
-          >
-            <SortableContext items={rows.map((r) => r.id)} strategy={verticalListSortingStrategy}>
-              <ul className="space-y-1">
-                {rows.map((item) => (
-                  <ItemRow
-                    key={item.id}
-                    item={item}
-                    depth={item.id === drag?.activeId && projection ? projection.depth : item.depth}
-                    hasChildren={parentIds.has(item.id)}
-                    isCollapsed={collapsed.has(item.id) || item.id === drag?.activeId}
-                    // The server gates only the move *to* done, so un-marking a
-                    // done item that has since gained an un-done child stays allowed.
-                    doneBlocked={!item.done && hasUndoneChildren(items, item.id)}
-                    deleteBlocked={deleteBlockedIds.has(item.id)}
-                    pending={isPending(item.id)}
-                    isReplying={replyingTo === item.id}
-                    onToggleCollapsed={() => toggleCollapsed(item.id)}
-                    onToggleDone={() => setDone(item.id, !item.done)}
-                    onEdit={(v) => editContent(item.id, v)}
-                    onDelete={() => deleteItem(item.id)}
-                    onStartReply={() => setReplyingTo(item.id)}
-                    onCancelReply={() => setReplyingTo(null)}
-                    onSubmitReply={(content) => submitReply(item.id, content)}
-                  />
-                ))}
-              </ul>
-            </SortableContext>
-
-            <DragOverlay>
-              {activeItem ? (
-                <div
-                  // The overlay takes the row's <li> box, indent included, so
-                  // the ghost re-applies the indent to start where the card was.
-                  // Sized to its content, so the slot row's projected indent
-                  // stays visible beside it.
-                  style={{ marginLeft: activeItem.depth * INDENT_WIDTH }}
-                  className="synthwave-dragging flex w-fit max-w-md items-center gap-2 rounded-lg border border-border bg-card p-2.5 text-sm"
-                >
-                  <GripVertical className="h-4 w-4 shrink-0 text-tertiary" />
-                  <span className="truncate">{activeItem.content}</span>
-                  {carriedCount > 0 ? (
-                    <span className="shrink-0 rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary-light">
-                      +{carriedCount} carried
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </DragOverlay>
-          </DndContext>
-        )}
-      </div>
-    </>
+          <DragOverlay>
+            {activeItem ? (
+              <div
+                // The overlay takes the row's <li> box, indent included, so
+                // the ghost re-applies the indent to start where the card was.
+                // Sized to its content, so the slot row's projected indent
+                // stays visible beside it.
+                style={{ marginLeft: activeItem.depth * INDENT_WIDTH }}
+                className="synthwave-dragging flex w-fit max-w-md items-center gap-2 rounded-lg border border-border bg-card p-2.5 text-sm"
+              >
+                <GripVertical className="h-4 w-4 shrink-0 text-tertiary" />
+                <span className="truncate">{activeItem.content}</span>
+                {carriedCount > 0 ? (
+                  <span className="shrink-0 rounded-full bg-primary/20 px-2 py-0.5 text-[10px] text-primary-light">
+                    +{carriedCount} carried
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </DragOverlay>
+        </DndContext>
+      )}
+    </section>
   );
 }
 
@@ -333,11 +300,16 @@ function ItemRow({
             <Circle className="h-4 w-4 text-tertiary" />
           )}
         </button>
-        <InlineEdit
-          value={item.content}
-          onChange={onEdit}
-          className={cn("flex-1", item.done && "text-tertiary line-through")}
-        />
+        {/* Shrinks with the panel: the input keeps its auto-grown width only
+            while there is room for it, so a deep row never pushes its
+            controls out of the card. */}
+        <div className="flex min-w-0 flex-1 [&>span]:min-w-0">
+          <InlineEdit
+            value={item.content}
+            onChange={onEdit}
+            className={cn("min-w-0 max-w-full", item.done && "text-tertiary line-through")}
+          />
+        </div>
         <div className="ml-auto flex items-center gap-1">
           <button
             onClick={onStartReply}
