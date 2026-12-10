@@ -30,7 +30,7 @@ import { PageHeader } from "@/components/require-auth";
 import { InlineEdit } from "@/components/inline-edit";
 import { Button } from "@/components/ui/button";
 import { OffloaderTreePanel } from "@/components/offloader-tree-panel";
-import { INDENT_WIDTH, useOffloaderTree, type OffloaderTree } from "@/lib/use-offloader-tree";
+import { useOffloaderTree, type OffloaderTree } from "@/lib/use-offloader-tree";
 import {
   getDescendantIds,
   hasUndoneChildren,
@@ -41,6 +41,14 @@ import type { OffloaderItem } from "@/lib/offloader.functions";
 import { cn } from "@/lib/utils";
 
 const BLOCKED_TITLE = "Blocked: has un-done sub-tasks";
+
+/** Horizontal step per tier in the list, in px; also the unit a drag's
+ * sideways offset turns into depth with. The list panel publishes it as
+ * the `--offloader-indent` custom property, which every indent below is
+ * drawn with, so the e2e drag helpers read it from the page. */
+const INDENT_WIDTH = 28;
+/** `n` tiers of indent, as a CSS length. */
+const indent = (n: number) => `calc(var(--offloader-indent) * ${n})`;
 
 /** PointerSensor for mouse and pen only, leaving touch to TouchSensor's long
  * press. Browsers fire `pointerdown` before `touchstart`, and dnd-kit hands
@@ -68,7 +76,7 @@ const PANEL_TABS: { id: PanelTab; label: string }[] = [
 
 export function OffloaderPage() {
   // One instance, read by both panels: that sharing is what keeps them in sync.
-  const tree = useOffloaderTree();
+  const tree = useOffloaderTree(INDENT_WIDTH);
   // Below `lg`, where AppShell folds its sidebar away, the panels are tabs
   // and this picks the one on screen. Both stay mounted, so the tree's
   // pan/zoom and a half-typed capture survive a switch.
@@ -187,6 +195,7 @@ function OffloaderListPanel({
     <section
       id={id}
       aria-label="List"
+      style={{ "--offloader-indent": `${INDENT_WIDTH}px` } as CSSProperties}
       className={cn("synthwave-grid rounded-xl border border-border p-4", className)}
     >
       <form
@@ -263,7 +272,7 @@ function OffloaderListPanel({
                 // the ghost re-applies the indent to start where the card was.
                 // Sized to its content, so the slot row's projected indent
                 // stays visible beside it.
-                style={{ marginLeft: activeItem.depth * INDENT_WIDTH }}
+                style={{ marginLeft: indent(activeItem.depth) }}
                 className="synthwave-dragging flex w-fit max-w-md items-center gap-2 rounded-lg border border-border bg-card p-2.5 text-sm"
               >
                 <GripVertical className="h-4 w-4 shrink-0 text-tertiary" />
@@ -326,7 +335,7 @@ function ItemRow({
     disabled: pending,
   });
   const style: CSSProperties = {
-    paddingLeft: depth * INDENT_WIDTH,
+    paddingLeft: indent(depth),
     transform: CSS.Translate.toString(transform),
     transition,
   };
@@ -435,7 +444,7 @@ function ReplyForm({
         e.preventDefault();
         if (value.trim()) onSubmit(value);
       }}
-      style={{ marginLeft: INDENT_WIDTH }}
+      style={{ marginLeft: indent(1) }}
       className="synthwave-capture mt-1 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 transition-shadow"
     >
       <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-primary-light" />

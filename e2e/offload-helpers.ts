@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { AUTH_FILE } from "./global-setup";
 
 type StoredSession = { access_token: string; user: { id: string } };
@@ -95,19 +95,34 @@ export async function storedPositions(): Promise<Record<string, string>> {
   return Object.fromEntries(rows.map((r) => [r.content, r.position]));
 }
 
+/** The list's indent per tier, in px, as the page draws it: the list
+ * panel's `--offloader-indent` custom property. Read rather than copied, so
+ * a drag of "one indent" stays one indent if the layout changes. */
+export async function indentWidth(page: Page): Promise<number> {
+  const value = await page
+    .getByRole("region", { name: "List" })
+    .evaluate((el) => getComputedStyle(el).getPropertyValue("--offloader-indent"));
+  const px = parseFloat(value);
+  if (!Number.isFinite(px)) throw new Error(`No --offloader-indent on the list: "${value}"`);
+  return px;
+}
+
+const dragHandle = (page: Page, content: string) =>
+  page.getByRole("button", { name: `Drag ${content}`, exact: true });
+
 /** Picks `from` up by its drag handle with the mouse — the PointerSensor
  * path, not the keyboard one — and moves it until its row sits over `to`'s
- * row, `offsetX` pixels sideways (one indent is 28px), leaving the button
- * held. Pass `to === from` to hold the slot and change only the depth.
+ * row, `indents` list indents sideways (fractions allowed), leaving the
+ * button held. Pass `to === from` to hold the slot and change only the
+ * depth.
  *
  * dnd-kit picks the hovered row by whose centre the dragged row's centre is
  * closest to, and moves the dragged row by exactly the pointer's travel, so
  * lining the two handles up lines the two rows up. Moving onto a row from
  * above lands below it, and from below lands above it. */
-export async function dragOver(page: Page, from: string, to: string, offsetX = 0) {
-  const handle = (content: string) =>
-    page.getByRole("button", { name: `Drag ${content}`, exact: true });
-  const start = await handle(from).boundingBox();
+export async function dragOver(page: Page, from: string, to: string, indents = 0) {
+  const offsetX = indents * (await indentWidth(page));
+  const start = await dragHandle(page, from).boundingBox();
   if (!start) throw new Error(`No drag handle for "${from}"`);
   const x = start.x + start.width / 2;
   const y = start.y + start.height / 2;
@@ -117,14 +132,14 @@ export async function dragOver(page: Page, from: string, to: string, offsetX = 0
   await page.mouse.move(x, y + 6, { steps: 3 });
   // Picking a row up folds its subtree away, moving every row below it, so
   // the target is only measured now.
-  const target = await handle(to).boundingBox();
+  const target = await dragHandle(page, to).boundingBox();
   if (!target) throw new Error(`No drag handle for "${to}"`);
   await page.mouse.move(x + offsetX, target.y + target.height / 2, { steps: 12 });
 }
 
 /** `dragOver`, then lets go. */
-export async function dragRow(page: Page, from: string, to: string, offsetX = 0) {
-  await dragOver(page, from, to, offsetX);
+export async function dragRow(page: Page, from: string, to: string, indents = 0) {
+  await dragOver(page, from, to, indents);
   await page.mouse.up();
 }
 
@@ -160,20 +175,21 @@ const between = (a: TouchPoint, b: TouchPoint, t: number) => ({
   y: a.y + (b.y - a.y) * t,
 });
 
-/** `dragRow` by finger: long-presses `from`'s drag handle past the
- * TouchSensor's 200ms delay, slides until its row sits over `to`'s,
- * `offsetX` pixels sideways, and lifts. */
-export async function touchDragRow(page: Page, from: string, to: string, offsetX = 0) {
-  const handle = (content: string) =>
-    page.getByRole("button", { name: `Drag ${content}`, exact: true });
-  const start = await handle(from).boundingBox();
+/** `dragRow` by finger: long-presses `from`'s drag handle until the
+ * TouchSensor's 200ms delay picks the row up, slides until its row sits
+ * over `to`'s, `indents` list indents sideways, and lifts. */
+export async function touchDragRow(page: Page, from: string, to: string, indents = 0) {
+  const offsetX = indents * (await indentWidth(page));
+  const start = await dragHandle(page, from).boundingBox();
   if (!start) throw new Error(`No drag handle for "${from}"`);
   const origin = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
   const touch = await touchInput(page);
   await touch.send("touchStart", [origin]);
-  await page.waitForTimeout(400);
+  // Held still, the press becomes a drag once the delay runs out; dnd-kit
+  // marks the dragged handle aria-pressed from then on.
+  await expect(dragHandle(page, from)).toHaveAttribute("aria-pressed", "true");
   // Picking a row up folds its subtree away, so the target is measured now.
-  const target = await handle(to).boundingBox();
+  const target = await dragHandle(page, to).boundingBox();
   if (!target) throw new Error(`No drag handle for "${to}"`);
   const end = { x: origin.x + offsetX, y: target.y + target.height / 2 };
   for (let i = 1; i <= 12; i++) {

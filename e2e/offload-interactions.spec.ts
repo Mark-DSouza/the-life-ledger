@@ -394,7 +394,7 @@ test("dragging a nested item left promotes it to a root thread, and persists", a
 
   // Same slot, one and a half indents left: past the half-indent rounding.
   const moved = waitForServerFnResponse(page);
-  await dragRow(page, "Alpha child", "Alpha child", -42);
+  await dragRow(page, "Alpha child", "Alpha child", -1.5);
   expect((await moved).ok()).toBe(true);
 
   const expected = [
@@ -634,7 +634,7 @@ test.describe("phone layout", () => {
     // From below onto "Book a taxi" lands above it, one indent in: under
     // "Pack the bags".
     const moved = waitForServerFnResponse(page);
-    await touchDragRow(page, "Buy sunscreen", "Book a taxi", 28);
+    await touchDragRow(page, "Buy sunscreen", "Book a taxi", 1);
     expect((await moved).ok()).toBe(true);
     const expected = [
       [1, "Pack the bags"],

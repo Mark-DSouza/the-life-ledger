@@ -11,10 +11,6 @@ import {
 } from "./offloader-tree";
 import type { OffloaderItem } from "./offloader.functions";
 
-/** Horizontal step per tier in the list, and the unit the drag projection
- * turns a sideways drag offset into depth with. */
-export const INDENT_WIDTH = 28;
-
 export type Drag = { activeId: string; overId: string | null; offsetX: number };
 
 /**
@@ -23,8 +19,11 @@ export type Drag = { activeId: string; overId: string | null; offsetX: number };
  * in-flight drag) and everything derived from both. The list and the tree
  * diagram each read from the same instance, so they stay in sync by
  * construction — there is no second copy of the data to keep up to date.
+ *
+ * `indentWidth` is the list's horizontal step per tier: the unit a drag's
+ * sideways offset turns into depth with.
  */
-export function useOffloaderTree() {
+export function useOffloaderTree(indentWidth: number) {
   const persisted = useOffloaderItems();
   const { items, move } = persisted;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -43,9 +42,9 @@ export function useOffloaderTree() {
   const projection = useMemo<Projection | null>(
     () =>
       drag?.overId
-        ? getProjection(rows, items, drag.activeId, drag.overId, drag.offsetX, INDENT_WIDTH)
+        ? getProjection(rows, items, drag.activeId, drag.overId, drag.offsetX, indentWidth)
         : null,
-    [rows, items, drag],
+    [rows, items, drag, indentWidth],
   );
 
   // What the tree diagram draws: the tree as it would be if the drag were
