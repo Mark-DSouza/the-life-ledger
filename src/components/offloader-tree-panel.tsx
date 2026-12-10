@@ -91,10 +91,11 @@ export function OffloaderTreePanel({ tree }: { tree: OffloaderTree }) {
   return (
     <section
       aria-label="Tree diagram"
-      className="flex flex-col rounded-xl border border-border bg-gradient-card p-4"
+      // Its own grid backdrop, apart from the list panel's.
+      className="synthwave-grid flex flex-col rounded-xl border border-border p-4"
     >
       <div className="mb-3 flex items-baseline justify-between">
-        <h2 className="text-sm font-semibold">Tree</h2>
+        <h2 className="synthwave-neon-text text-sm font-semibold">Tree</h2>
         <span className="text-xs text-tertiary" aria-live="polite">
           {Math.round(view.scale * 100)}%
         </span>

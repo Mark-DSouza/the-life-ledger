@@ -50,6 +50,7 @@ export function OffloaderPage() {
       <PageHeader
         title="Offload"
         subtitle="Dump a stray task or thought without derailing into a full section."
+        titleClassName="synthwave-neon-text"
       />
       <div className="grid gap-4 lg:grid-cols-2">
         <OffloaderListPanel tree={tree} />
@@ -108,13 +109,16 @@ function OffloaderListPanel({ tree }: { tree: OffloaderTree }) {
   };
 
   return (
-    <section aria-label="List" className="rounded-xl border border-border bg-gradient-card p-4">
+    // Each panel, and the capture bar, carries its own grid backdrop: the
+    // grid replaces the card gradient as the panel's background.
+    <section aria-label="List" className="synthwave-grid rounded-xl border border-border p-4">
       <form
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
-        className="mb-4 flex items-center gap-2"
+        // The bar, not the bare input, takes the focus glow.
+        className="synthwave-grid synthwave-capture mb-4 flex items-center gap-2 rounded-lg border border-border bg-card py-1.5 pl-3 pr-1.5 transition-shadow"
       >
         <input
           value={draft}
@@ -122,7 +126,7 @@ function OffloaderListPanel({ tree }: { tree: OffloaderTree }) {
           placeholder="What's on your mind?"
           aria-label="Capture a new item"
           disabled={loading}
-          className="flex-1 rounded-md border border-border bg-card px-3 py-2 text-sm placeholder:text-tertiary focus:border-primary/40 focus:outline-none disabled:opacity-50"
+          className="flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-tertiary disabled:opacity-50"
         />
         <Button type="submit" size="sm" disabled={!draft.trim() || loading}>
           <Plus className="h-3.5 w-3.5" /> Add
@@ -255,8 +259,9 @@ function ItemRow({
       <div
         className={cn(
           "flex items-center gap-2 rounded-lg border border-border bg-card p-2.5 text-sm",
-          // The row left in place marks the drop slot; the overlay is the ghost.
-          isDragging && "synthwave-glow-ring opacity-50",
+          // The row left in place marks the drop slot, glowing like the ghost
+          // above it but dimmed; every other row keeps the resting glow.
+          isDragging ? "synthwave-dragging opacity-50" : "synthwave-glow-ring",
         )}
       >
         <button
@@ -355,7 +360,7 @@ function ReplyForm({
         if (value.trim()) onSubmit(value);
       }}
       style={{ marginLeft: INDENT_WIDTH }}
-      className="mt-1 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5"
+      className="synthwave-capture mt-1 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 transition-shadow"
     >
       <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-primary-light" />
       <input

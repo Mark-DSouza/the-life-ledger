@@ -440,3 +440,39 @@ test("a reparent drag in the list redraws the tree diagram live, mid-drag and af
     await page.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument),
   ).toBe(true);
 });
+
+test("a row glows at rest, and the dragged row and its ghost take the stronger drag glow", async ({
+  page,
+}) => {
+  await seedOffloaderItems([{ content: "First" }, { content: "Second" }]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(2);
+
+  // The card inside a row's <li>; the list is flat, so each <li> holds one.
+  const card = (content: string) =>
+    page
+      .locator("li")
+      .filter({ has: page.getByRole("button", { name: `Drag ${content}`, exact: true }) })
+      .locator("> div")
+      .first();
+  // The overlay renders the content as text; a row renders it as an input value.
+  const ghost = page.locator("div.synthwave-dragging", {
+    has: page.getByText("First", { exact: true }),
+  });
+
+  await expect(card("First")).toHaveClass(/\bsynthwave-glow-ring\b/);
+  await expect(card("First")).not.toHaveClass(/\bsynthwave-dragging\b/);
+  await expect(ghost).toHaveCount(0);
+
+  await dragOver(page, "First", "Second");
+  await expect(card("First")).toHaveClass(/\bsynthwave-dragging\b/);
+  await expect(card("Second")).not.toHaveClass(/\bsynthwave-dragging\b/);
+  await expect(ghost).toHaveCount(1);
+
+  const moved = waitForServerFnResponse(page);
+  await page.mouse.up();
+  expect((await moved).ok()).toBe(true);
+  await expect(ghost).toHaveCount(0);
+  await expect(card("First")).toHaveClass(/\bsynthwave-glow-ring\b/);
+  await expect(card("First")).not.toHaveClass(/\bsynthwave-dragging\b/);
+});
