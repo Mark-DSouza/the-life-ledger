@@ -100,6 +100,30 @@ G is outstanding loses nothing, and that rule is what the UI states. Both
 replying to a done item and un-marking a done item with un-done children
 remain allowed — blocking either would trap the user.
 
+**Amendment (#47): moves report renormalization, and reparent checks the
+new parent's owner.** Two changes to the move fns, made when drag-and-drop
+first called them:
+
+- `reorderOffloaderItem` and `reparentOffloaderItem` return
+  `{ renormalized: boolean }` instead of `void`. The client moves the item
+  optimistically, computing the same midpoint the server will
+  (`positionBetween`), so in the common case its copy already matches and
+  there is nothing to send back. But when the gap is too narrow and the
+  server renormalizes the sibling group, every sibling's position changes,
+  not just the moved one's, and the client's copy of the whole group is
+  stale. `renormalized: true` tells it so; it then reloads the list and
+  takes only the positions from it, keeping any creates or edits still in
+  flight. Returning every sibling's new position instead would make the
+  common case pay for the rare one.
+- `reparentOffloaderItem` rejects a `newParentId` the caller doesn't own,
+  as `createOffloaderItem` already did. The `parent_id` foreign key is
+  checked without RLS, so on its own it accepts any user's item id as a
+  parent, and the descendant walk (scoped to the caller's rows) would find
+  nothing to object to. The error doesn't say whether the id exists under
+  another user. Renormalization also now fails the move if any of its
+  writes fails: supabase-js resolves with `{ error }` rather than
+  rejecting, so the writes' results are checked rather than trusted.
+
 **No stored `depth` column.** Depth is derived client-side from the
 `parent_id` chain when the flat item list is loaded — storing it would be
 redundant and would go stale on every reparent. This also means a reparent
@@ -142,7 +166,8 @@ reorderOffloaderItem(input: {
   id: string;
   beforeSiblingId: string | null;
   afterSiblingId: string | null;
-}): Promise<void>
+}): Promise<{ renormalized: boolean }>
+// (Returned void before #47 — see "Amendment (#47)" above.)
 // Same parent_id. Server looks up beforeSiblingId/afterSiblingId's positions
 // itself (never trusts a raw position value from the client) and sets
 // position to their midpoint (bounds use position -1 / +1 when a
@@ -153,8 +178,9 @@ reparentOffloaderItem(input: {
   newParentId: string | null;
   beforeSiblingId: string | null;
   afterSiblingId: string | null;
-}): Promise<void>
-// Rejects if newParentId === id, or if newParentId is a descendant of id
+}): Promise<{ renormalized: boolean }>
+// (Returned void before #47.) Rejects if newParentId isn't the caller's own
+// item (added in #47), if newParentId === id, or if newParentId is a descendant of id
 // (walks newParentId's parent_id chain server-side, e.g. via a
 // WITH RECURSIVE CTE, checking id is never encountered) — a defense-in-depth
 // backstop behind the client-side drag validation from the dnd-kit research.

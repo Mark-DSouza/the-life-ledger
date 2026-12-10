@@ -6,29 +6,43 @@ import {
   updateOffloaderItemContent,
   toggleOffloaderItemDone,
   deleteOffloaderItem,
+  reorderOffloaderItem,
+  reparentOffloaderItem,
   type OffloaderItem,
 } from "./offloader.functions";
 import { useAuth } from "./auth";
-import { getDescendantIds, nextSiblingPosition } from "./offloader-tree";
+import {
+  getDescendantIds,
+  isAlreadyThere,
+  moveItem,
+  nextSiblingPosition,
+  type MoveTarget,
+} from "./offloader-tree";
+import { mergePositions, revertOptimistic } from "./optimistic-items";
 
-/** Applies a local transform immediately, then fires the mutation; rolls
- * the transform back if the mutation fails. Shared by every mutation here
+/** Applies a local transform immediately, then fires the mutation; undoes
+ * the transform if the mutation fails. Shared by every mutation here
  * that doesn't need the server's response (unlike addItem, which
- * replaces its optimistic placeholder with the created row on success). */
+ * replaces its optimistic placeholder with the created row on success).
+ * The undo reverts only what this transform changed, not the whole list to
+ * how it was, since other mutations may have landed while this one was in
+ * flight. */
 async function applyOptimistic(
   setItems: Dispatch<SetStateAction<OffloaderItem[]>>,
   transform: (prev: OffloaderItem[]) => OffloaderItem[],
   mutate: () => Promise<void>,
 ) {
-  let prevItems: OffloaderItem[] = [];
+  let before: OffloaderItem[] = [];
+  let after: OffloaderItem[] = [];
   setItems((prev) => {
-    prevItems = prev;
-    return transform(prev);
+    before = prev;
+    after = transform(prev);
+    return after;
   });
   try {
     await mutate();
   } catch {
-    setItems(prevItems);
+    setItems((current) => revertOptimistic(current, before, after));
   }
 }
 
@@ -50,6 +64,8 @@ export function useOffloaderItems() {
   const updateContent = useServerFn(updateOffloaderItemContent);
   const toggleDone = useServerFn(toggleOffloaderItemDone);
   const removeItem = useServerFn(deleteOffloaderItem);
+  const reorder = useServerFn(reorderOffloaderItem);
+  const reparent = useServerFn(reparentOffloaderItem);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,9 +76,9 @@ export function useOffloaderItems() {
     }
     setLoading(true);
     list()
-      .then((data) => {
+      .then((loaded) => {
         if (cancelled) return;
-        setItems(data);
+        setItems(loaded);
         setLoading(false);
       })
       .catch(() => {
@@ -153,7 +169,48 @@ export function useOffloaderItems() {
     );
   }
 
+  /** Drops `id` where a drag projected it. Only the moved row is written;
+   * its subtree follows because the children point at it by id. A move
+   * that keeps the parent is a reorder, anything else a reparent — the two
+   * server fns of ADR 0002. */
+  async function move(id: string, to: MoveTarget) {
+    // An optimistic id names a row the server hasn't created yet.
+    const referencedIds = [id, to.parentId, to.beforeSiblingId, to.afterSiblingId];
+    if (referencedIds.some((n) => n !== null && pendingIds.has(n))) return;
+    const current = items.find((i) => i.id === id);
+    if (!current || isAlreadyThere(items, id, to)) return;
+    const sameParent = current.parentId === to.parentId;
+
+    let renormalized = false;
+    await applyOptimistic(
+      setItems,
+      (prev) => moveItem(prev, id, to),
+      async () => {
+        const { beforeSiblingId, afterSiblingId } = to;
+        const result = sameParent
+          ? await reorder({ data: { id, beforeSiblingId, afterSiblingId } })
+          : await reparent({
+              data: { id, newParentId: to.parentId, beforeSiblingId, afterSiblingId },
+            });
+        renormalized = result.renormalized;
+      },
+    );
+    // The server renumbered the whole sibling group to make room, so every
+    // local position there is stale, not just the moved one's. Only the
+    // positions are taken from the reload: replacing the list with it would
+    // drop creates and edits still in flight, and a create resolving later
+    // would then find no optimistic row to swap its server row in for.
+    // If that reload fails, the stale positions still order correctly
+    // among themselves until the next load.
+    if (renormalized) {
+      await list().then(
+        (fresh) => setItems((current) => mergePositions(current, fresh)),
+        () => {},
+      );
+    }
+  }
+
   const isPending = (id: string) => pendingIds.has(id);
 
-  return { items, loading, isPending, addItem, editContent, setDone, deleteItem } as const;
+  return { items, loading, isPending, addItem, editContent, setDone, deleteItem, move } as const;
 }

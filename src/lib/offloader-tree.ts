@@ -101,6 +101,26 @@ export function hideCollapsed<T extends TreeNode>(flat: Flat<T>[], collapsed: Re
   return out;
 }
 
+/** For each collapsed row `hideCollapsed` would still show, how many rows
+ * beneath it, at any depth, it hides — what a "+N" marker on it counts. A
+ * collapsed leaf hides nothing and is left out. Same depth-first reliance
+ * as `hideCollapsed`. */
+export function hiddenCounts<T extends TreeNode>(
+  flat: Flat<T>[],
+  collapsed: ReadonlySet<string>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (let i = 0; i < flat.length; i++) {
+    if (!collapsed.has(flat[i].id)) continue;
+    let end = i + 1;
+    while (end < flat.length && flat[end].depth > flat[i].depth) end++;
+    if (end > i + 1) counts.set(flat[i].id, end - i - 1);
+    // Whatever it hides, a collapsed row among it included, is not shown.
+    i = end - 1;
+  }
+  return counts;
+}
+
 /** Where a new item lands among `parentId`'s children: one past the last,
  * as `createOffloaderItem` does server-side. Used for the optimistic row,
  * which the server's response then replaces. */
@@ -113,4 +133,163 @@ export function nextSiblingPosition(items: TreeNode[], parentId: string | null):
     any = true;
   }
   return max + 1;
+}
+
+/** Where a move puts an item: its new parent, and the siblings it lands
+ * between — the arguments `reorderOffloaderItem`/`reparentOffloaderItem`
+ * take. */
+export type MoveTarget = {
+  parentId: string | null;
+  beforeSiblingId: string | null;
+  afterSiblingId: string | null;
+};
+
+/** Where an in-flight drag would put the active item: its move target, and
+ * the depth it would be drawn at there. */
+export type Projection = MoveTarget & { depth: number };
+
+/** `parentId`'s children nearest `position` on either side, leaving out
+ * `exceptId`: the last one before it and the first one after it, by
+ * position (null where there is none). */
+function siblingsAround<T extends TreeNode>(
+  items: T[],
+  parentId: string | null,
+  position: number,
+  exceptId: string,
+): { before: T | null; after: T | null } {
+  let before: T | null = null;
+  let after: T | null = null;
+  for (const i of items) {
+    if (i.parentId !== parentId || i.id === exceptId) continue;
+    if (i.position < position && (!before || i.position > before.position)) before = i;
+    if (i.position > position && (!after || i.position < after.position)) after = i;
+  }
+  return { before, after };
+}
+
+/** Whether moving `id` to `to` would leave it exactly where it is — same
+ * parent, same neighbours on both sides — so there is nothing to write. A
+ * drag let go where it started projects that. */
+export function isAlreadyThere(items: TreeNode[], id: string, to: MoveTarget): boolean {
+  const current = items.find((i) => i.id === id);
+  if (!current || current.parentId !== to.parentId) return false;
+  const { before, after } = siblingsAround(items, current.parentId, current.position, id);
+  return (before?.id ?? null) === to.beforeSiblingId && (after?.id ?? null) === to.afterSiblingId;
+}
+
+/**
+ * Projects a drag of `activeId` over `overId`, `offsetX` pixels sideways, in
+ * the dnd-kit sortable-tree manner: the vertical slot comes from the row
+ * being hovered, the depth from the horizontal offset in `indentWidth`
+ * steps, clamped to what the neighbours in that slot allow.
+ *
+ * `rows` is the list as rendered for the drag, and must already leave out
+ * the active item's descendants (`hideCollapsed` with the active id added
+ * to the collapsed set does that). That omission is what makes dropping an
+ * item into its own subtree impossible: a descendant is never a slot, so
+ * there is nothing to reject. Hovering an id that isn't in `rows` projects
+ * nothing. `items` is the full list, so a sibling hidden inside a collapsed
+ * subtree still counts as a neighbour.
+ */
+export function getProjection<T extends TreeNode>(
+  rows: Flat<T>[],
+  items: TreeNode[],
+  activeId: string,
+  overId: string,
+  offsetX: number,
+  indentWidth: number,
+): Projection | null {
+  const activeIndex = rows.findIndex((r) => r.id === activeId);
+  const overIndex = rows.findIndex((r) => r.id === overId);
+  if (activeIndex === -1 || overIndex === -1) return null;
+  const active = rows[activeIndex];
+
+  // The list with the active row lifted out; dropping it into the hovered
+  // slot puts it between withoutActive[overIndex - 1] and
+  // withoutActive[overIndex].
+  const withoutActive = rows.filter((_, i) => i !== activeIndex);
+  const previous = withoutActive[overIndex - 1];
+  const next = withoutActive[overIndex];
+  const maxDepth = previous ? previous.depth + 1 : 0;
+  const minDepth = next ? next.depth : 0;
+  const wanted = active.depth + Math.round(offsetX / indentWidth);
+  const depth = Math.min(Math.max(wanted, minDepth), maxDepth);
+
+  // Walking back up from the slot, the first row at `depth` is the sibling
+  // just before it; a row shallower than `depth` first means there is none,
+  // and that row is the parent. Rows are depth-first, so it is depth - 1.
+  let parentId: string | null = null;
+  let before: Flat<T> | null = null;
+  for (let i = overIndex - 1; i >= 0; i--) {
+    const row = withoutActive[i];
+    if (row.depth === depth) {
+      before = row;
+      parentId = row.parentId;
+      break;
+    }
+    if (row.depth < depth) {
+      parentId = row.id;
+      break;
+    }
+  }
+
+  // With no sibling before the slot, it is the first: everything is after.
+  const { after } = siblingsAround(items, parentId, before?.position ?? -Infinity, activeId);
+
+  return {
+    depth,
+    parentId,
+    beforeSiblingId: before?.id ?? null,
+    afterSiblingId: after?.id ?? null,
+  };
+}
+
+/**
+ * The sideways drag offset for a keyboard drag, which has no pointer to
+ * take one from: `direction` tiers from the depth `offsetX` currently
+ * projects (-1 shallower, 1 deeper, 0 the same), as a whole number of
+ * `indentWidth`s. Null when the slot's neighbours allow no further that
+ * way. Starting from the projected depth rather than `offsetX` itself means
+ * an offset past the slot's limits never has to be walked back first.
+ * Arguments as `getProjection`'s.
+ */
+export function keyboardDepthOffset<T extends TreeNode>(
+  rows: Flat<T>[],
+  items: TreeNode[],
+  activeId: string,
+  overId: string,
+  offsetX: number,
+  indentWidth: number,
+  direction: -1 | 0 | 1,
+): number | null {
+  const active = rows.find((r) => r.id === activeId);
+  const current = getProjection(rows, items, activeId, overId, offsetX, indentWidth);
+  if (!active || !current) return null;
+  const depth = current.depth + direction;
+  const offset = (depth - active.depth) * indentWidth;
+  const reached = getProjection(rows, items, activeId, overId, offset, indentWidth);
+  return reached?.depth === depth ? offset : null;
+}
+
+/** The optimistic local side of a drop: one item gets a new parent and a
+ * position between the named siblings, and nothing else changes — its
+ * descendants point at it by id, so the subtree moves with it as is. */
+export function moveItem<T extends TreeNode>(items: T[], id: string, to: MoveTarget): T[] {
+  const positionOf = (siblingId: string | null) =>
+    items.find((i) => i.id === siblingId)?.position ?? null;
+  const position = positionBetween(positionOf(to.beforeSiblingId), positionOf(to.afterSiblingId));
+  return items.map((i) => (i.id === id ? { ...i, parentId: to.parentId, position } : i));
+}
+
+/** Where a moved item lands between its new neighbours' positions (null for
+ * no neighbour on that side), for the optimistic update. Mirrors the
+ * server's `computeMidpoint` exactly, and is exact in floating point too:
+ * positions start as integers and only ever halve or step by one, so each
+ * is a dyadic rational a double holds without rounding until well past the
+ * server's renormalize threshold of 20 decimal places (20 halvings). */
+export function positionBetween(before: number | null, after: number | null): number {
+  if (before !== null && after !== null) return (before + after) / 2;
+  if (before !== null) return before + 1;
+  if (after !== null) return after - 1;
+  return 0;
 }
