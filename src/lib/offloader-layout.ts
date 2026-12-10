@@ -1,5 +1,6 @@
 // Hand-rolled left-to-right layout for the Offloader tree diagram, per
-// docs/research/offloader-tree-layout.md: x is a pure function of depth, y a
+// https://github.com/Mark-DSouza/the-life-ledger/blob/research/offloader-tree-layout/docs/research/offloader-tree-layout.md
+// (on its research branch, not this one): x is a pure function of depth, y a
 // single post-order pass (leaves take the next row on a running cursor, a
 // parent the midpoint of its first and last child). The tree is strict — one
 // parent each, order already fixed by `position` — so there is nothing for

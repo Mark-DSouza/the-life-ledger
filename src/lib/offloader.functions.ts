@@ -171,16 +171,18 @@ async function renormalizeSiblings(supabase: DB, userId: string, parentId: strin
 }
 
 /** The parent_id foreign key is checked without RLS, so on its own it would
- * accept another user's item id as a parent. Scope it to the caller's. */
-async function assertOwnItem(supabase: DB, userId: string, id: string) {
+ * accept another user's item id as a parent. Scope it to the caller's. The
+ * error doesn't say whether the id exists for someone else: that would leak
+ * another user's ids. */
+async function assertOwnParent(supabase: DB, userId: string, parentId: string) {
   const { data, error } = await supabase
     .from("offloader_items")
     .select("id")
-    .eq("id", id)
+    .eq("id", parentId)
     .eq("user_id", userId)
     .maybeSingle();
   if (error) throw error;
-  if (!data) throw new Error("Parent item not found");
+  if (!data) throw new Error("Parent item not found among your items");
 }
 
 /** What a move reports back. `renormalized` means the sibling group was
@@ -288,7 +290,7 @@ export const createOffloaderItem = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    if (data.parentId !== null) await assertOwnItem(supabase, userId, data.parentId);
+    if (data.parentId !== null) await assertOwnParent(supabase, userId, data.parentId);
     const position = await nextPosition(supabase, userId, data.parentId);
     const { data: row, error } = await supabase
       .from("offloader_items")
@@ -402,7 +404,7 @@ export const reparentOffloaderItem = createServerFn({ method: "POST" })
       throw new Error("Cannot reparent an item onto itself");
     }
     if (data.newParentId !== null) {
-      await assertOwnItem(supabase, userId, data.newParentId);
+      await assertOwnParent(supabase, userId, data.newParentId);
       if (await isSelfOrDescendant(supabase, userId, data.newParentId, data.id)) {
         throw new Error("Cannot reparent an item under its own descendant");
       }
