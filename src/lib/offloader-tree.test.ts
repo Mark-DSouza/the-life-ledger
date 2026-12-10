@@ -9,6 +9,7 @@ import {
   hideCollapsed,
   idsWithUndoneDescendants,
   isAlreadyThere,
+  keyboardDepthOffset,
   moveItem,
   nextSiblingPosition,
   positionBetween,
@@ -310,6 +311,37 @@ describe("getProjection", () => {
       beforeSiblingId: null,
       afterSiblingId: "b1",
     });
+  });
+});
+
+describe("keyboardDepthOffset", () => {
+  const INDENT = 28;
+  const dragRows = (activeId: string) => hideCollapsed(flattenTree(items), new Set([activeId]));
+  const step = (activeId: string, overId: string, offsetX: number, direction: -1 | 0 | 1) =>
+    keyboardDepthOffset(dragRows(activeId), items, activeId, overId, offsetX, INDENT, direction);
+
+  test("a step left or right moves the projected depth by one tier", () => {
+    // b1ii, held in its own slot at depth 3, can rise all the way to a root.
+    expect(step("b1ii", "b1ii", 0, -1)).toBe(-INDENT);
+    expect(step("b1ii", "b1ii", -INDENT, -1)).toBe(-2 * INDENT);
+    // a2 under a1 can go one deeper, as a1's child.
+    expect(step("a2", "a2", 0, 1)).toBe(INDENT);
+  });
+
+  test("is null where the neighbours allow no further", () => {
+    // Above a1, a2 can only be a's child: no deeper, no shallower.
+    expect(step("a2", "a1", 0, 1)).toBeNull();
+    expect(step("a2", "a1", 0, -1)).toBeNull();
+  });
+
+  test("steps from the depth drawn, not from an offset dragged past the limit", () => {
+    // Five indents right projects depth 3 still, the deepest the slot allows.
+    expect(step("b1ii", "b1ii", 5 * INDENT, -1)).toBe(-INDENT);
+  });
+
+  test("with no step, snaps the offset to the depth drawn", () => {
+    expect(step("b1ii", "b1ii", 5 * INDENT, 0)).toBe(0);
+    expect(step("b1ii", "b1ii", -1.4 * INDENT, 0)).toBe(-INDENT);
   });
 });
 

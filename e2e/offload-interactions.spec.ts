@@ -408,6 +408,87 @@ test("dragging a nested item left promotes it to a root thread, and persists", a
   await expect.poll(() => renderedTree(page)).toEqual(expected);
 });
 
+test("a keyboard drag reparents with Left and Right, and persists", async ({ page }) => {
+  await seedOffloaderItems([
+    { content: "Pack the bags", children: [{ content: "Find the passports" }] },
+    { content: "Book a taxi" },
+    { content: "Buy sunscreen" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(4);
+  const handle = page.getByRole("button", { name: "Drag Buy sunscreen", exact: true });
+
+  // Each key's move reaches the next through a few React renders, so every
+  // step waits for the tree diagram's live preview to show it before the
+  // next key: Playwright types far faster than a person would.
+  const press = async (key: string, preview: (string | number | null)[][]) => {
+    await page.keyboard.press(key);
+    await expect.poll(() => renderedDiagram(page)).toEqual(preview);
+  };
+  const atRoot = [
+    [1, "Pack the bags", null],
+    [2, "Find the passports", "Pack the bags"],
+    [1, "Buy sunscreen", null],
+    [1, "Book a taxi", null],
+  ];
+  const inPack = [
+    [1, "Pack the bags", null],
+    [2, "Find the passports", "Pack the bags"],
+    [2, "Buy sunscreen", "Pack the bags"],
+    [1, "Book a taxi", null],
+  ];
+  const inPassports = [
+    [1, "Pack the bags", null],
+    [2, "Find the passports", "Pack the bags"],
+    [3, "Buy sunscreen", "Find the passports"],
+    [1, "Book a taxi", null],
+  ];
+
+  // Space picks it up; Up moves it above "Book a taxi", just below "Find
+  // the passports"; each Right nests it one tier deeper, until a third has
+  // no deeper tier to go to there and changes nothing — so one Left is
+  // enough to come back out a tier. Space drops it.
+  await handle.focus();
+  await page.keyboard.press("Space");
+  await expect(handle).toHaveAttribute("aria-pressed", "true");
+  await press("ArrowUp", atRoot);
+  await press("ArrowRight", inPack);
+  await press("ArrowRight", inPassports);
+  await press("ArrowRight", inPassports);
+  await press("ArrowLeft", inPack);
+  await press("ArrowRight", inPassports);
+  const nested = waitForServerFnResponse(page);
+  await page.keyboard.press("Space");
+  expect((await nested).ok()).toBe(true);
+  const expected = [
+    [1, "Pack the bags"],
+    [2, "Find the passports"],
+    [3, "Buy sunscreen"],
+    [1, "Book a taxi"],
+  ];
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+  await page.reload();
+  await expect.poll(() => renderedTree(page)).toEqual(expected);
+
+  // Back out again with Left, in place: two tiers up, a root once more.
+  await handle.focus();
+  await page.keyboard.press("Space");
+  await expect(handle).toHaveAttribute("aria-pressed", "true");
+  await press("ArrowLeft", inPack);
+  await press("ArrowLeft", atRoot);
+  const promoted = waitForServerFnResponse(page);
+  await page.keyboard.press("Space");
+  expect((await promoted).ok()).toBe(true);
+  await expect
+    .poll(() => renderedTree(page))
+    .toEqual([
+      [1, "Pack the bags"],
+      [2, "Find the passports"],
+      [1, "Buy sunscreen"],
+      [1, "Book a taxi"],
+    ]);
+});
+
 test("an item's own descendants are never offered as a place to drop it", async ({ page }) => {
   await seedOffloaderItems([
     { content: "Parent", children: [{ content: "Child", children: [{ content: "Grandchild" }] }] },
@@ -530,7 +611,9 @@ const FOUR_TIERS = [
     children: [
       {
         content: "Pick tile pattern",
-        children: [{ content: "Order sample tiles", children: [{ content: "Check the delivery date" }] }],
+        children: [
+          { content: "Order sample tiles", children: [{ content: "Check the delivery date" }] },
+        ],
       },
     ],
   },

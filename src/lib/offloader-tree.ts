@@ -244,14 +244,37 @@ export function getProjection<T extends TreeNode>(
   };
 }
 
+/**
+ * The sideways drag offset for a keyboard drag, which has no pointer to
+ * take one from: `direction` tiers from the depth `offsetX` currently
+ * projects (-1 shallower, 1 deeper, 0 the same), as a whole number of
+ * `indentWidth`s. Null when the slot's neighbours allow no further that
+ * way. Starting from the projected depth rather than `offsetX` itself means
+ * an offset past the slot's limits never has to be walked back first.
+ * Arguments as `getProjection`'s.
+ */
+export function keyboardDepthOffset<T extends TreeNode>(
+  rows: Flat<T>[],
+  items: TreeNode[],
+  activeId: string,
+  overId: string,
+  offsetX: number,
+  indentWidth: number,
+  direction: -1 | 0 | 1,
+): number | null {
+  const active = rows.find((r) => r.id === activeId);
+  const current = getProjection(rows, items, activeId, overId, offsetX, indentWidth);
+  if (!active || !current) return null;
+  const depth = current.depth + direction;
+  const offset = (depth - active.depth) * indentWidth;
+  const reached = getProjection(rows, items, activeId, overId, offset, indentWidth);
+  return reached?.depth === depth ? offset : null;
+}
+
 /** The optimistic local side of a drop: one item gets a new parent and a
  * position between the named siblings, and nothing else changes — its
  * descendants point at it by id, so the subtree moves with it as is. */
-export function moveItem<T extends TreeNode>(
-  items: T[],
-  id: string,
-  to: MoveTarget,
-): T[] {
+export function moveItem<T extends TreeNode>(items: T[], id: string, to: MoveTarget): T[] {
   const positionOf = (siblingId: string | null) =>
     items.find((i) => i.id === siblingId)?.position ?? null;
   const position = positionBetween(positionOf(to.beforeSiblingId), positionOf(to.afterSiblingId));

@@ -1,9 +1,10 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import {
   closestCenter,
   DndContext,
   DragOverlay,
   KeyboardSensor,
+  type KeyboardCoordinateGetter,
   PointerSensor,
   TouchSensor,
   useSensor,
@@ -35,6 +36,7 @@ import {
   getDescendantIds,
   hasUndoneChildren,
   idsWithUndoneDescendants,
+  keyboardDepthOffset,
   type Flat,
 } from "@/lib/offloader-tree";
 import type { OffloaderItem } from "@/lib/offloader.functions";
@@ -65,6 +67,39 @@ class MouseAndPenSensor extends PointerSensor {
         PointerSensor.activators[0].handler(event, options),
     },
   ];
+}
+
+/** What the keyboard drag needs of the list's current state. */
+type KeyboardDragState = Pick<OffloaderTree, "rows" | "items" | "drag">;
+
+/** `sortableKeyboardCoordinates`, made tree-aware: the stock getter moves
+ * between rows on Up/Down but has no sideways motion for the list's rows,
+ * which all share one left edge, so a keyboard drag could never change
+ * depth. Here Left/Right move the drag one indent, only as far as the
+ * slot's neighbours allow, so each press visibly changes the projected
+ * depth; Up/Down keep the offset at the depth drawn. Reads `state` through
+ * a ref, so the sensor needn't be rebuilt as the list changes. As in
+ * dnd-kit's SortableTree example. */
+function treeKeyboardCoordinates(state: RefObject<KeyboardDragState>): KeyboardCoordinateGetter {
+  return (event, args) => {
+    const { rows, items, drag } = state.current;
+    if (!drag?.overId) return sortableKeyboardCoordinates(event, args);
+    const { activeId, overId, offsetX } = drag;
+    const offsetFor = (direction: -1 | 0 | 1) =>
+      keyboardDepthOffset(rows, items, activeId, overId, offsetX, INDENT_WIDTH, direction);
+    const { currentCoordinates } = args;
+    // Where the drag started, horizontally: the offset is measured from it.
+    const originX = currentCoordinates.x - offsetX;
+
+    const sideways = event.code === "ArrowLeft" ? -1 : event.code === "ArrowRight" ? 1 : 0;
+    if (sideways) {
+      event.preventDefault();
+      const offset = offsetFor(sideways);
+      return offset === null ? undefined : { ...currentCoordinates, x: originX + offset };
+    }
+    const next = sortableKeyboardCoordinates(event, args);
+    return next && { ...next, x: originX + (offsetFor(0) ?? 0) };
+  };
 }
 
 type PanelTab = "list" | "tree";
@@ -169,11 +204,17 @@ function OffloaderListPanel({
     [items, drag],
   );
 
+  const keyboardDragState = useRef<KeyboardDragState>({ rows, items, drag });
+  useEffect(() => {
+    keyboardDragState.current = { rows, items, drag };
+  }, [rows, items, drag]);
+  const coordinateGetter = useMemo(() => treeKeyboardCoordinates(keyboardDragState), []);
+
   const sensors = useSensors(
     useSensor(MouseAndPenSensor, { activationConstraint: { distance: 4 } }),
     // Long-press, so a touch that means to scroll the page still scrolls.
     useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(KeyboardSensor, { coordinateGetter }),
   );
 
   const submit = () => {
