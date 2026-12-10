@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { clearOffloaderItems, dragOver, seedOffloaderItems } from "./offload-helpers";
+import { clearOffloaderItems, dragOver, PHONE, seedOffloaderItems } from "./offload-helpers";
 import { AUTH_FILE } from "./global-setup";
 
 test.use({ storageState: AUTH_FILE });
@@ -123,4 +123,42 @@ test("item mid-drag, projected one tier deeper into another thread", async ({ pa
   await expect(page.getByText("+1 carried")).toBeVisible();
   await expect(page.locator("main")).toHaveScreenshot("offload-mid-drag.png");
   await page.mouse.up();
+});
+
+test.describe("phone layout", () => {
+  test.use(PHONE);
+
+  const seedThread = () =>
+    seedOffloaderItems([
+      {
+        content: "Redo the kitchen backsplash",
+        children: [
+          {
+            content: "Pick tile pattern",
+            children: [
+              { content: "Measure wall dimensions", done: true },
+              { content: "Order sample tiles", children: [{ content: "Check the delivery date" }] },
+            ],
+          },
+          { content: "Buy grout and spacers" },
+        ],
+      },
+      { content: "Read 'The Mom Test'" },
+    ]);
+
+  test("List tab", async ({ page }) => {
+    await seedThread();
+    await page.goto("/offload");
+    await expect(page.locator("li")).toHaveCount(7);
+    await expect(page).toHaveScreenshot("offload-phone-list-tab.png");
+  });
+
+  test("Tree tab", async ({ page }) => {
+    await seedThread();
+    await page.goto("/offload");
+    await expect(page.locator("li")).toHaveCount(7);
+    await page.getByRole("tab", { name: "Tree" }).tap();
+    await expect(page.getByRole("region", { name: "Tree diagram" })).toBeVisible();
+    await expect(page).toHaveScreenshot("offload-phone-tree-tab.png");
+  });
 });

@@ -80,7 +80,15 @@ function usePanZoom() {
 /** The tree diagram: the same items as the list, from the same tree-state
  * instance, drawn left to right. Mid-drag it draws the drop's projected
  * result (`diagramRows`), so the branches move before the item lands. */
-export function OffloaderTreePanel({ tree }: { tree: OffloaderTree }) {
+export function OffloaderTreePanel({
+  tree,
+  id,
+  className,
+}: {
+  tree: OffloaderTree;
+  id: string;
+  className?: string;
+}) {
   const { diagramRows, drag, loading } = tree;
   const layout = useMemo(
     () => layoutTree(diagramRows, { tierWidth: TIER_WIDTH, rowHeight: ROW_HEIGHT }),
@@ -90,9 +98,16 @@ export function OffloaderTreePanel({ tree }: { tree: OffloaderTree }) {
 
   return (
     <section
+      id={id}
       aria-label="Tree diagram"
-      // Its own grid backdrop, apart from the list panel's.
-      className="synthwave-grid flex flex-col rounded-xl border border-border p-4"
+      className={cn(
+        // Its own grid backdrop, apart from the list panel's.
+        "synthwave-grid flex flex-col rounded-xl border border-border p-4",
+        // As a tab, the panel runs to the foot of the screen: the height
+        // left under the app bar, page header and tab bar.
+        "max-lg:h-[calc(100dvh-17rem)] max-lg:min-h-80",
+        className,
+      )}
     >
       <div className="mb-3 flex items-baseline justify-between">
         <h2 className="synthwave-neon-text text-sm font-semibold">Tree</h2>
@@ -101,7 +116,7 @@ export function OffloaderTreePanel({ tree }: { tree: OffloaderTree }) {
         </span>
       </div>
 
-      <div className="relative h-[28rem] overflow-hidden rounded-lg border border-border bg-card">
+      <div className="relative h-[28rem] overflow-hidden rounded-lg border border-border bg-card max-lg:h-auto max-lg:flex-1">
         <div
           ref={frameRef}
           {...handlers}

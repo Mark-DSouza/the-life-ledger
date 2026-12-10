@@ -128,6 +128,16 @@ export async function dragRow(page: Page, from: string, to: string, offsetX = 0)
   await page.mouse.up();
 }
 
+/** A phone-sized, touch-enabled viewport, below the `lg` breakpoint where
+ * the Offloader's panels become tabs. Spread into `test.use` inside a
+ * describe; Playwright won't switch `defaultBrowserType` there, which rules
+ * out spreading a whole `devices[...]` entry. */
+export const PHONE = {
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  isMobile: true,
+} as const;
+
 /** Every node the tree diagram draws, as `[depth, content, parent's
  * content]` (null parent for a root), in drawing order. Depth counts from 1,
  * as `renderedTree`'s does. Content comes from the node's <title>, since its

@@ -3,6 +3,7 @@ import {
   clearOffloaderItems,
   dragOver,
   dragRow,
+  PHONE,
   renderedDiagram,
   renderedTree,
   seedOffloaderItems,
@@ -475,4 +476,62 @@ test("a row glows at rest, and the dragged row and its ghost take the stronger d
   await expect(ghost).toHaveCount(0);
   await expect(card("First")).toHaveClass(/\bsynthwave-glow-ring\b/);
   await expect(card("First")).not.toHaveClass(/\bsynthwave-dragging\b/);
+});
+
+test("wide screens show both panels side by side, with no tabs", async ({ page }) => {
+  await page.goto("/offload");
+  const list = page.getByRole("region", { name: "List" });
+  const diagram = page.getByRole("region", { name: "Tree diagram" });
+  await expect(list).toBeVisible();
+  await expect(diagram).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "Offloader view" })).toBeHidden();
+  const listBox = (await list.boundingBox())!;
+  const diagramBox = (await diagram.boundingBox())!;
+  expect(diagramBox.x).toBeGreaterThan(listBox.x + listBox.width);
+});
+
+test.describe("phone layout", () => {
+  test.use(PHONE);
+
+  const tab = (page: Page, name: "List" | "Tree") =>
+    page.getByRole("tablist", { name: "Offloader view" }).getByRole("tab", { name });
+
+  test("List and Tree are tabs, each panel taking the whole screen", async ({ page }) => {
+    const root = "Plan the long weekend trip down to the coast";
+    await seedOffloaderItems([{ content: root, children: [{ content: "Book flights" }] }]);
+    await page.goto("/offload");
+    const list = page.getByRole("region", { name: "List" });
+    const diagram = page.getByRole("region", { name: "Tree diagram" });
+    await expect(page.locator("li")).toHaveCount(2);
+
+    await expect(tab(page, "List")).toHaveAttribute("aria-selected", "true");
+    await expect(list).toBeVisible();
+    await expect(diagram).toBeHidden();
+    // A long row shrinks to fit rather than widening the page past the screen.
+    const pageWidth = () => page.evaluate(() => document.documentElement.scrollWidth);
+    expect(await pageWidth()).toBeLessThanOrEqual(PHONE.viewport.width);
+
+    await tab(page, "Tree").tap();
+    await expect(tab(page, "Tree")).toHaveAttribute("aria-selected", "true");
+    await expect(tab(page, "List")).toHaveAttribute("aria-selected", "false");
+    await expect(diagram).toBeVisible();
+    await expect(list).toBeHidden();
+    // As wide as the tab bar, and tall enough to reach the foot of the
+    // screen without scrolling: not half of a stacked pair.
+    const tabsBox = (await page.getByRole("tablist", { name: "Offloader view" }).boundingBox())!;
+    const diagramBox = (await diagram.boundingBox())!;
+    expect(diagramBox.width).toBeCloseTo(tabsBox.width, 0);
+    const bottom = diagramBox.y + diagramBox.height;
+    expect(bottom).toBeGreaterThan(PHONE.viewport.height - 64);
+    expect(bottom).toBeLessThanOrEqual(PHONE.viewport.height);
+    expect(await renderedDiagram(page)).toEqual([
+      [1, root, null],
+      [2, "Book flights", root],
+    ]);
+
+    await tab(page, "List").tap();
+    await expect(list).toBeVisible();
+    await expect(diagram).toBeHidden();
+    await expect(page.locator("li input").first()).toHaveValue(root);
+  });
 });

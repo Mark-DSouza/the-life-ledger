@@ -42,9 +42,22 @@ import { cn } from "@/lib/utils";
 
 const BLOCKED_TITLE = "Blocked: has un-done sub-tasks";
 
+type PanelTab = "list" | "tree";
+
+const PANEL_TABS: { id: PanelTab; label: string }[] = [
+  { id: "list", label: "List" },
+  { id: "tree", label: "Tree" },
+];
+
 export function OffloaderPage() {
   // One instance, read by both panels: that sharing is what keeps them in sync.
   const tree = useOffloaderTree();
+  // Below `lg`, where AppShell folds its sidebar away, the panels are tabs
+  // and this picks the one on screen. Both stay mounted, so the tree's
+  // pan/zoom and a half-typed capture survive a switch.
+  const [tab, setTab] = useState<PanelTab>("list");
+  const hiddenUnlessOn = (id: PanelTab) => (tab === id ? undefined : "max-lg:hidden");
+
   return (
     <>
       <PageHeader
@@ -52,15 +65,58 @@ export function OffloaderPage() {
         subtitle="Dump a stray task or thought without derailing into a full section."
         titleClassName="synthwave-neon-text"
       />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <OffloaderListPanel tree={tree} />
-        <OffloaderTreePanel tree={tree} />
+      <div
+        role="tablist"
+        aria-label="Offloader view"
+        className="mb-4 grid grid-cols-2 gap-1 rounded-lg border border-border bg-card p-1 lg:hidden"
+      >
+        {PANEL_TABS.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            id={`offloader-tab-${id}`}
+            aria-selected={tab === id}
+            aria-controls={`offloader-panel-${id}`}
+            onClick={() => setTab(id)}
+            className={cn(
+              "rounded-md py-1.5 text-sm font-semibold transition-colors",
+              tab === id
+                ? "synthwave-glow-ring synthwave-neon-text bg-primary/10"
+                : "text-tertiary hover:text-foreground",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {/* Explicit columns, `minmax(0, 1fr)`: an implicit track would widen
+          to a row's auto-sized input and push the page past a phone's edge. */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <OffloaderListPanel
+          tree={tree}
+          id="offloader-panel-list"
+          className={hiddenUnlessOn("list")}
+        />
+        <OffloaderTreePanel
+          tree={tree}
+          id="offloader-panel-tree"
+          className={hiddenUnlessOn("tree")}
+        />
       </div>
     </>
   );
 }
 
-function OffloaderListPanel({ tree }: { tree: OffloaderTree }) {
+function OffloaderListPanel({
+  tree,
+  id,
+  className,
+}: {
+  tree: OffloaderTree;
+  id: string;
+  className?: string;
+}) {
   const {
     items,
     flat,
@@ -111,7 +167,11 @@ function OffloaderListPanel({ tree }: { tree: OffloaderTree }) {
   return (
     // Each panel, and the capture bar, carries its own grid backdrop: the
     // grid replaces the card gradient as the panel's background.
-    <section aria-label="List" className="synthwave-grid rounded-xl border border-border p-4">
+    <section
+      id={id}
+      aria-label="List"
+      className={cn("synthwave-grid rounded-xl border border-border p-4", className)}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
