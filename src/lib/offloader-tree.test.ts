@@ -7,6 +7,7 @@ import {
   hasUndoneChildren,
   hideCollapsed,
   idsWithUndoneDescendants,
+  isAlreadyThere,
   moveItem,
   nextSiblingPosition,
   positionBetween,
@@ -322,5 +323,34 @@ describe("moveItem", () => {
     const before = structuredClone(items);
     moveItem(items, "a2", { parentId: null, beforeSiblingId: "b", afterSiblingId: null });
     expect(items).toEqual(before);
+  });
+});
+
+describe("isAlreadyThere", () => {
+  test("is true for the item's own parent and current neighbours", () => {
+    expect(
+      isAlreadyThere(items, "a2", { parentId: "a", beforeSiblingId: "a1", afterSiblingId: null }),
+    ).toBe(true);
+    expect(
+      isAlreadyThere(items, "a", { parentId: null, beforeSiblingId: null, afterSiblingId: "b" }),
+    ).toBe(true);
+  });
+
+  test("is false for another slot among the same siblings", () => {
+    expect(
+      isAlreadyThere(items, "a2", { parentId: "a", beforeSiblingId: null, afterSiblingId: "a1" }),
+    ).toBe(false);
+  });
+
+  test("is false for another parent, even one with no children to stand between", () => {
+    expect(
+      isAlreadyThere(items, "a1", { parentId: "a2x", beforeSiblingId: null, afterSiblingId: null }),
+    ).toBe(false);
+  });
+
+  test("is false for an id that isn't in the list", () => {
+    expect(
+      isAlreadyThere(items, "zz", { parentId: null, beforeSiblingId: null, afterSiblingId: null }),
+    ).toBe(false);
   });
 });

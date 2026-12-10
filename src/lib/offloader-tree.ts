@@ -115,15 +115,47 @@ export function nextSiblingPosition(items: TreeNode[], parentId: string | null):
   return max + 1;
 }
 
-/** Where an in-flight drag would put the active item: its new depth and
- * parent, and the siblings it would land between — the arguments
- * `reorderOffloaderItem`/`reparentOffloaderItem` take. */
-export type Projection = {
-  depth: number;
+/** Where a move puts an item: its new parent, and the siblings it lands
+ * between — the arguments `reorderOffloaderItem`/`reparentOffloaderItem`
+ * take. */
+export type MoveTarget = {
   parentId: string | null;
   beforeSiblingId: string | null;
   afterSiblingId: string | null;
 };
+
+/** Where an in-flight drag would put the active item: its move target, and
+ * the depth it would be drawn at there. */
+export type Projection = MoveTarget & { depth: number };
+
+/** `parentId`'s children nearest `position` on either side, leaving out
+ * `exceptId`: the last one before it and the first one after it, by
+ * position (null where there is none). */
+function siblingsAround<T extends TreeNode>(
+  items: T[],
+  parentId: string | null,
+  position: number,
+  exceptId: string,
+): { before: T | null; after: T | null } {
+  let before: T | null = null;
+  let after: T | null = null;
+  for (const i of items) {
+    if (i.parentId !== parentId || i.id === exceptId) continue;
+    if (i.position < position && (!before || i.position > before.position)) before = i;
+    if (i.position > position && (!after || i.position < after.position)) after = i;
+  }
+  return { before, after };
+}
+
+/** Whether moving `id` to `to` would leave it exactly where it is — same
+ * parent, same neighbours on both sides — so there is nothing to write. A
+ * drag let go where it started projects that. */
+export function isAlreadyThere(items: TreeNode[], id: string, to: MoveTarget): boolean {
+  const current = items.find((i) => i.id === id);
+  if (!current || current.parentId !== to.parentId) return false;
+  const { before, after } = siblingsAround(items, current.parentId, current.position, id);
+  return (before?.id ?? null) === to.beforeSiblingId && (after?.id ?? null) === to.afterSiblingId;
+}
 
 /**
  * Projects a drag of `activeId` over `overId`, `offsetX` pixels sideways, in
@@ -153,10 +185,11 @@ export function getProjection<T extends TreeNode>(
   const active = rows[activeIndex];
 
   // The list with the active row lifted out; dropping it into the hovered
-  // slot puts it between others[overIndex - 1] and others[overIndex].
-  const others = rows.filter((_, i) => i !== activeIndex);
-  const previous = others[overIndex - 1];
-  const next = others[overIndex];
+  // slot puts it between withoutActive[overIndex - 1] and
+  // withoutActive[overIndex].
+  const withoutActive = rows.filter((_, i) => i !== activeIndex);
+  const previous = withoutActive[overIndex - 1];
+  const next = withoutActive[overIndex];
   const maxDepth = previous ? previous.depth + 1 : 0;
   const minDepth = next ? next.depth : 0;
   const wanted = active.depth + Math.round(offsetX / indentWidth);
@@ -168,7 +201,7 @@ export function getProjection<T extends TreeNode>(
   let parentId: string | null = null;
   let before: Flat<T> | null = null;
   for (let i = overIndex - 1; i >= 0; i--) {
-    const row = others[i];
+    const row = withoutActive[i];
     if (row.depth === depth) {
       before = row;
       parentId = row.parentId;
@@ -180,12 +213,8 @@ export function getProjection<T extends TreeNode>(
     }
   }
 
-  let after: TreeNode | null = null;
-  for (const item of items) {
-    if (item.parentId !== parentId || item.id === activeId) continue;
-    if (before && item.position <= before.position) continue;
-    if (!after || item.position < after.position) after = item;
-  }
+  // With no sibling before the slot, it is the first: everything is after.
+  const { after } = siblingsAround(items, parentId, before?.position ?? -Infinity, activeId);
 
   return {
     depth,
@@ -201,7 +230,7 @@ export function getProjection<T extends TreeNode>(
 export function moveItem<T extends TreeNode>(
   items: T[],
   id: string,
-  to: Omit<Projection, "depth">,
+  to: MoveTarget,
 ): T[] {
   const positionOf = (siblingId: string | null) =>
     items.find((i) => i.id === siblingId)?.position ?? null;

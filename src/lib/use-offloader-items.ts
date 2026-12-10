@@ -11,7 +11,13 @@ import {
   type OffloaderItem,
 } from "./offloader.functions";
 import { useAuth } from "./auth";
-import { getDescendantIds, moveItem, nextSiblingPosition, type Projection } from "./offloader-tree";
+import {
+  getDescendantIds,
+  isAlreadyThere,
+  moveItem,
+  nextSiblingPosition,
+  type MoveTarget,
+} from "./offloader-tree";
 import { mergePositions, revertOptimistic } from "./optimistic-items";
 
 /** Applies a local transform immediately, then fires the mutation; undoes
@@ -38,23 +44,6 @@ async function applyOptimistic(
   } catch {
     setItems((current) => revertOptimistic(current, before, after));
   }
-}
-
-/** Whether a same-parent drop names the item's current neighbours, i.e. it
- * was let go where it started and there is nothing to write. */
-function isWhereItIs(
-  items: OffloaderItem[],
-  current: OffloaderItem,
-  to: Omit<Projection, "depth">,
-): boolean {
-  let before: OffloaderItem | null = null;
-  let after: OffloaderItem | null = null;
-  for (const i of items) {
-    if (i.parentId !== current.parentId || i.id === current.id) continue;
-    if (i.position < current.position && (!before || i.position > before.position)) before = i;
-    if (i.position > current.position && (!after || i.position < after.position)) after = i;
-  }
-  return (before?.id ?? null) === to.beforeSiblingId && (after?.id ?? null) === to.afterSiblingId;
 }
 
 /**
@@ -87,9 +76,9 @@ export function useOffloaderItems() {
     }
     setLoading(true);
     list()
-      .then((data) => {
+      .then((loaded) => {
         if (cancelled) return;
-        setItems(data);
+        setItems(loaded);
         setLoading(false);
       })
       .catch(() => {
@@ -184,14 +173,13 @@ export function useOffloaderItems() {
    * its subtree follows because the children point at it by id. A move
    * that keeps the parent is a reorder, anything else a reparent — the two
    * server fns of ADR 0002. */
-  async function move(id: string, to: Omit<Projection, "depth">) {
+  async function move(id: string, to: MoveTarget) {
     // An optimistic id names a row the server hasn't created yet.
-    const named = [id, to.parentId, to.beforeSiblingId, to.afterSiblingId];
-    if (named.some((n) => n !== null && pendingIds.has(n))) return;
+    const referencedIds = [id, to.parentId, to.beforeSiblingId, to.afterSiblingId];
+    if (referencedIds.some((n) => n !== null && pendingIds.has(n))) return;
     const current = items.find((i) => i.id === id);
-    if (!current) return;
+    if (!current || isAlreadyThere(items, id, to)) return;
     const sameParent = current.parentId === to.parentId;
-    if (sameParent && isWhereItIs(items, current, to)) return;
 
     let renormalized = false;
     await applyOptimistic(

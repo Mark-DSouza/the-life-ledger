@@ -24,8 +24,8 @@ export type Drag = { activeId: string; overId: string | null; offsetX: number };
  * construction — there is no second copy of the data to keep up to date.
  */
 export function useOffloaderTree() {
-  const data = useOffloaderItems();
-  const { items, move } = data;
+  const persisted = useOffloaderItems();
+  const { items, move } = persisted;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [drag, setDrag] = useState<Drag | null>(null);
 
@@ -90,7 +90,7 @@ export function useOffloaderTree() {
   };
 
   return {
-    ...data,
+    ...persisted,
     flat,
     rows,
     diagramRows,
