@@ -4,7 +4,12 @@ import { mergePositions, revertOptimistic } from "./optimistic-items";
 
 type Item = { id: string; parentId: string | null; position: number; content: string };
 
-const item = (id: string, position: number, content = id, parentId: string | null = null): Item => ({
+const item = (
+  id: string,
+  position: number,
+  content = id,
+  parentId: string | null = null,
+): Item => ({
   id,
   parentId,
   position,
