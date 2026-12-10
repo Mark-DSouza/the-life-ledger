@@ -42,6 +42,23 @@ import { cn } from "@/lib/utils";
 
 const BLOCKED_TITLE = "Blocked: has un-done sub-tasks";
 
+/** PointerSensor for mouse and pen only, leaving touch to TouchSensor's long
+ * press. Browsers fire `pointerdown` before `touchstart`, and dnd-kit hands
+ * a gesture to the first sensor that claims it, so a stock PointerSensor
+ * took every touch: it picked a row up after 4px with no press-and-hold,
+ * then lost it to `pointercancel` as the browser took the gesture for a
+ * scroll, and TouchSensor never ran. */
+class MouseAndPenSensor extends PointerSensor {
+  static activators: typeof PointerSensor.activators = [
+    {
+      eventName: "onPointerDown",
+      handler: (event, options) =>
+        event.nativeEvent.pointerType !== "touch" &&
+        PointerSensor.activators[0].handler(event, options),
+    },
+  ];
+}
+
 type PanelTab = "list" | "tree";
 
 const PANEL_TABS: { id: PanelTab; label: string }[] = [
@@ -145,7 +162,7 @@ function OffloaderListPanel({
   );
 
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(MouseAndPenSensor, { activationConstraint: { distance: 4 } }),
     // Long-press, so a touch that means to scroll the page still scrolls.
     useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -328,9 +345,8 @@ function ItemRow({
           {...attributes}
           {...listeners}
           disabled={pending}
-          // No `touch-none`: the browser keeps a touch drag on the handle as a
-          // scroll, which cancels PointerSensor, leaving TouchSensor's long
-          // press as the way to pick a row up on touch.
+          // No `touch-none`: a quick swipe over the handle still scrolls the
+          // page; only TouchSensor's long press picks a row up on touch.
           className="shrink-0 cursor-grab text-tertiary hover:text-foreground active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40"
           aria-label={`Drag ${item.content}`}
         >

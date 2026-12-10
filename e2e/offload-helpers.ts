@@ -138,6 +138,51 @@ export const PHONE = {
   isMobile: true,
 } as const;
 
+type TouchPoint = { x: number; y: number };
+
+/** Raw touch input over the Chrome DevTools Protocol: Playwright's own
+ * touchscreen only taps, and a long press or a two-finger gesture needs
+ * held, moving touch points. Chromium turns these into real touch *and*
+ * pointer events, so dnd-kit's TouchSensor and the tree's pointer handlers
+ * both see them as they would a finger. */
+async function touchInput(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd", points: TouchPoint[]) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: points.map((p, id) => ({ x: p.x, y: p.y, id })),
+    });
+  return { send, detach: () => cdp.detach() };
+}
+
+const between = (a: TouchPoint, b: TouchPoint, t: number) => ({
+  x: a.x + (b.x - a.x) * t,
+  y: a.y + (b.y - a.y) * t,
+});
+
+/** `dragRow` by finger: long-presses `from`'s drag handle past the
+ * TouchSensor's 200ms delay, slides until its row sits over `to`'s,
+ * `offsetX` pixels sideways, and lifts. */
+export async function touchDragRow(page: Page, from: string, to: string, offsetX = 0) {
+  const handle = (content: string) =>
+    page.getByRole("button", { name: `Drag ${content}`, exact: true });
+  const start = await handle(from).boundingBox();
+  if (!start) throw new Error(`No drag handle for "${from}"`);
+  const origin = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
+  const touch = await touchInput(page);
+  await touch.send("touchStart", [origin]);
+  await page.waitForTimeout(400);
+  // Picking a row up folds its subtree away, so the target is measured now.
+  const target = await handle(to).boundingBox();
+  if (!target) throw new Error(`No drag handle for "${to}"`);
+  const end = { x: origin.x + offsetX, y: target.y + target.height / 2 };
+  for (let i = 1; i <= 12; i++) {
+    await touch.send("touchMove", [between(origin, end, i / 12)]);
+  }
+  await touch.send("touchEnd", []);
+  await touch.detach();
+}
+
 /** Every node the tree diagram draws, as `[depth, content, parent's
  * content]` (null parent for a root), in drawing order. Depth counts from 1,
  * as `renderedTree`'s does. Content comes from the node's <title>, since its

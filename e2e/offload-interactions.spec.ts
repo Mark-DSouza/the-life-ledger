@@ -8,6 +8,7 @@ import {
   renderedTree,
   seedOffloaderItems,
   storedPositions,
+  touchDragRow,
 } from "./offload-helpers";
 import { AUTH_FILE } from "./global-setup";
 
@@ -533,5 +534,40 @@ test.describe("phone layout", () => {
     await expect(list).toBeVisible();
     await expect(diagram).toBeHidden();
     await expect(page.locator("li input").first()).toHaveValue(root);
+  });
+
+  test("long-press drag reparents a row on the List tab, and the Tree tab shows it", async ({
+    page,
+  }) => {
+    await seedOffloaderItems([
+      { content: "Pack the bags" },
+      { content: "Book a taxi" },
+      { content: "Buy sunscreen" },
+    ]);
+    await page.goto("/offload");
+    await expect(page.locator("li")).toHaveCount(3);
+
+    // From below onto "Book a taxi" lands above it, one indent in: under
+    // "Pack the bags".
+    const moved = waitForServerFnResponse(page);
+    await touchDragRow(page, "Buy sunscreen", "Book a taxi", 28);
+    expect((await moved).ok()).toBe(true);
+    const expected = [
+      [1, "Pack the bags"],
+      [2, "Buy sunscreen"],
+      [1, "Book a taxi"],
+    ];
+    await expect.poll(() => renderedTree(page)).toEqual(expected);
+
+    await tab(page, "Tree").tap();
+    expect(await renderedDiagram(page)).toEqual([
+      [1, "Pack the bags", null],
+      [2, "Buy sunscreen", "Pack the bags"],
+      [1, "Book a taxi", null],
+    ]);
+
+    await page.reload();
+    await expect(page.locator("li")).toHaveCount(3);
+    expect(await renderedTree(page)).toEqual(expected);
   });
 });
