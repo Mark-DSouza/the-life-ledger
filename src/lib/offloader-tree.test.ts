@@ -5,6 +5,7 @@ import {
   getDescendantIds,
   getProjection,
   hasUndoneChildren,
+  hiddenCounts,
   hideCollapsed,
   idsWithUndoneDescendants,
   isAlreadyThere,
@@ -178,6 +179,31 @@ describe("hideCollapsed", () => {
 
   test("collapsing a leaf hides nothing", () => {
     expect(ids(hideCollapsed(flat, new Set(["b1ii"])))).toEqual(ids(flat));
+  });
+});
+
+describe("hiddenCounts", () => {
+  const flat = flattenTree(items);
+
+  test("counts every row a collapsed item hides, at any depth", () => {
+    expect(hiddenCounts(flat, new Set(["b"]))).toEqual(new Map([["b", 3]]));
+  });
+
+  test("names each visible collapsed item separately", () => {
+    expect(hiddenCounts(flat, new Set(["a2", "b1"]))).toEqual(
+      new Map([
+        ["a2", 1],
+        ["b1", 2],
+      ]),
+    );
+  });
+
+  test("leaves out a collapsed item that is itself hidden", () => {
+    expect(hiddenCounts(flat, new Set(["b", "b1i"]))).toEqual(new Map([["b", 3]]));
+  });
+
+  test("leaves out a collapsed leaf, which hides nothing", () => {
+    expect(hiddenCounts(flat, new Set(["b1ii"]))).toEqual(new Map());
   });
 });
 

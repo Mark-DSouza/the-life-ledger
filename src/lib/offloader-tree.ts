@@ -101,6 +101,26 @@ export function hideCollapsed<T extends TreeNode>(flat: Flat<T>[], collapsed: Re
   return out;
 }
 
+/** For each collapsed row `hideCollapsed` would still show, how many rows
+ * beneath it, at any depth, it hides — what a "+N" marker on it counts. A
+ * collapsed leaf hides nothing and is left out. Same depth-first reliance
+ * as `hideCollapsed`. */
+export function hiddenCounts<T extends TreeNode>(
+  flat: Flat<T>[],
+  collapsed: ReadonlySet<string>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (let i = 0; i < flat.length; i++) {
+    if (!collapsed.has(flat[i].id)) continue;
+    let end = i + 1;
+    while (end < flat.length && flat[end].depth > flat[i].depth) end++;
+    if (end > i + 1) counts.set(flat[i].id, end - i - 1);
+    // Whatever it hides, a collapsed row among it included, is not shown.
+    i = end - 1;
+  }
+  return counts;
+}
+
 /** Where a new item lands among `parentId`'s children: one past the last,
  * as `createOffloaderItem` does server-side. Used for the optimistic row,
  * which the server's response then replaces. */

@@ -3,6 +3,7 @@ import { useOffloaderItems } from "./use-offloader-items";
 import {
   flattenTree,
   getProjection,
+  hiddenCounts,
   hideCollapsed,
   moveItem,
   type Flat,
@@ -51,13 +52,23 @@ export function useOffloaderTree() {
   // dropped right now, so its branches redraw live mid-drag. The active item
   // takes the projection's parent (and position) before flattening, its
   // subtree following by parent id. The projected parent is drawn expanded,
-  // as the drop will leave it.
-  const diagramRows = useMemo<Flat<OffloaderItem>[]>(() => {
-    if (!drag || !projection) return hideCollapsed(flat, collapsed);
-    const preview = moveItem(items, drag.activeId, projection);
-    const shown = new Set(collapsed);
-    if (projection.parentId !== null) shown.delete(projection.parentId);
-    return hideCollapsed(flattenTree(preview), shown);
+  // as the drop will leave it. A collapsed node keeps a count of what it
+  // hides, so the diagram can mark it rather than drop its subtree silently.
+  const diagram = useMemo<{
+    rows: Flat<OffloaderItem>[];
+    hiddenCounts: Map<string, number>;
+  }>(() => {
+    let source = flat;
+    let folded = collapsed;
+    if (drag && projection) {
+      source = flattenTree(moveItem(items, drag.activeId, projection));
+      if (projection.parentId !== null) {
+        const unfolded = new Set(collapsed);
+        unfolded.delete(projection.parentId);
+        folded = unfolded;
+      }
+    }
+    return { rows: hideCollapsed(source, folded), hiddenCounts: hiddenCounts(source, folded) };
   }, [flat, items, collapsed, drag, projection]);
 
   const toggleCollapsed = (id: string) =>
@@ -93,7 +104,8 @@ export function useOffloaderTree() {
     ...persisted,
     flat,
     rows,
-    diagramRows,
+    diagramRows: diagram.rows,
+    diagramHiddenCounts: diagram.hiddenCounts,
     collapsed,
     drag,
     projection,

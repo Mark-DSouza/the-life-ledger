@@ -100,7 +100,7 @@ export function OffloaderTreePanel({
   id: string;
   className?: string;
 }) {
-  const { diagramRows, drag, loading } = tree;
+  const { diagramRows, diagramHiddenCounts, drag, loading } = tree;
   const layout = useMemo(
     () => layoutTree(diagramRows, { tierWidth: TIER_WIDTH, rowHeight: ROW_HEIGHT }),
     [diagramRows],
@@ -166,6 +166,10 @@ export function OffloaderTreePanel({
                   })}
                   {layout.nodes.map((node) => {
                     const isActive = node.id === drag?.activeId;
+                    // Collapsed in the list: its subtree isn't drawn, so the
+                    // node says so — a hollow ring rather than a dot, and a
+                    // count of what it hides after its label.
+                    const hidden = diagramHiddenCounts.get(node.id);
                     return (
                       <g
                         key={node.id}
@@ -177,7 +181,10 @@ export function OffloaderTreePanel({
                         <title>{node.content}</title>
                         <circle
                           r={isActive ? 6 : 4}
-                          className="fill-primary-muted"
+                          className={
+                            hidden ? "fill-background stroke-primary-muted" : "fill-primary-muted"
+                          }
+                          strokeWidth={hidden ? 1.5 : undefined}
                           opacity={node.done ? 0.4 : 1}
                         />
                         <text
@@ -198,6 +205,11 @@ export function OffloaderTreePanel({
                           )}
                         >
                           {truncate(node.content, LABEL_CHARS)}
+                          {hidden ? (
+                            <tspan dx={5} className="fill-primary-light">
+                              +{hidden}
+                            </tspan>
+                          ) : null}
                         </text>
                       </g>
                     );

@@ -185,6 +185,34 @@ test("the chevron collapses a subtree in place and expands it again", async ({ p
     ]);
 });
 
+test("a subtree collapsed in the list is marked on its node in the tree, with what it hides", async ({
+  page,
+}) => {
+  await seedOffloaderItems([
+    {
+      content: "Root",
+      children: [{ content: "Child", children: [{ content: "Grandchild" }] }],
+    },
+    { content: "Other root" },
+  ]);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(4);
+  const diagram = page.getByRole("region", { name: "Tree diagram" });
+
+  await page.getByRole("button", { name: "Collapse Root", exact: true }).click();
+  await expect
+    .poll(() => renderedDiagram(page))
+    .toEqual([
+      [1, "Root", null],
+      [1, "Other root", null],
+    ]);
+  await expect(diagram.getByText("+2", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Expand Root", exact: true }).click();
+  await expect.poll(() => renderedDiagram(page)).toHaveLength(4);
+  await expect(diagram.getByText("+2", { exact: true })).toHaveCount(0);
+});
+
 test("done is blocked while a direct child is un-done, then toggles once it isn't", async ({
   page,
 }) => {
