@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { layoutTree } from "@/lib/offloader-layout";
-import { zoomAround, type View } from "@/lib/pan-zoom";
+import { pinchView, zoomAround, type View } from "@/lib/pan-zoom";
 import type { OffloaderTree } from "@/lib/use-offloader-tree";
 import { cn } from "@/lib/utils";
 
@@ -23,13 +23,16 @@ function truncate(s: string, n: number) {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
 
-/** Drag-to-pan and wheel zoom over a frame whose content is moved by a CSS
- * transform. `zoomBy` is exported for the on-screen buttons, which zoom
- * about the frame's centre. */
+/** Drag-to-pan, pinch and wheel zoom over a frame whose content is moved by
+ * a CSS transform. One pointer down pans; a second turns the gesture into a
+ * pinch. `zoomBy` is exported for the on-screen buttons, which zoom about
+ * the frame's centre. */
 function usePanZoom() {
   const frameRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState(DEFAULT_VIEW);
-  const pan = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  /** Each pointer down on the frame, at its last position in the frame's
+   * own coordinates. */
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
 
   // A native listener, because React's wheel handler is passive and can't
   // stop the page scrolling under the zoom.
@@ -52,26 +55,34 @@ function usePanZoom() {
     setView((v) => zoomAround(v, factor, origin));
   };
 
+  const toFrame = (e: PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const release = (e: PointerEvent<HTMLDivElement>) => pointers.current.delete(e.pointerId);
+
   const handlers = {
     onPointerDown(e: PointerEvent<HTMLDivElement>) {
-      if (e.button !== 0 || pan.current) return;
-      pan.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+      // A third finger has no part in a pan or a pinch.
+      if (e.button !== 0 || pointers.current.size >= 2) return;
+      pointers.current.set(e.pointerId, toFrame(e));
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove(e: PointerEvent<HTMLDivElement>) {
-      const p = pan.current;
-      if (!p || p.pointerId !== e.pointerId) return;
-      const dx = e.clientX - p.x;
-      const dy = e.clientY - p.y;
-      pan.current = { ...p, x: e.clientX, y: e.clientY };
-      setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+      const active = pointers.current;
+      const from = active.get(e.pointerId);
+      if (!from) return;
+      const to = toFrame(e);
+      const other = [...active].find(([id]) => id !== e.pointerId)?.[1];
+      active.set(e.pointerId, to);
+      if (other) {
+        setView((v) => pinchView(v, [from, other], [to, other]));
+      } else {
+        setView((v) => ({ ...v, x: v.x + to.x - from.x, y: v.y + to.y - from.y }));
+      }
     },
-    onPointerUp(e: PointerEvent<HTMLDivElement>) {
-      if (pan.current?.pointerId === e.pointerId) pan.current = null;
-    },
-    onPointerCancel(e: PointerEvent<HTMLDivElement>) {
-      if (pan.current?.pointerId === e.pointerId) pan.current = null;
-    },
+    onPointerUp: release,
+    onPointerCancel: release,
   };
 
   return { frameRef, view, handlers, zoomBy, reset: () => setView(DEFAULT_VIEW) };
@@ -120,7 +131,7 @@ export function OffloaderTreePanel({
         <div
           ref={frameRef}
           {...handlers}
-          // Pointer drags here pan rather than scroll; #50's pinch hooks in here too.
+          // Touches here pan and pinch the drawing, not the page.
           className="absolute inset-0 cursor-grab touch-none select-none active:cursor-grabbing"
         >
           {loading ? null : layout.nodes.length === 0 ? (

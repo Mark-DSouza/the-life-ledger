@@ -4,6 +4,7 @@ import {
   dragOver,
   dragRow,
   PHONE,
+  pinch,
   renderedDiagram,
   renderedTree,
   seedOffloaderItems,
@@ -569,5 +570,29 @@ test.describe("phone layout", () => {
     await page.reload();
     await expect(page.locator("li")).toHaveCount(3);
     expect(await renderedTree(page)).toEqual(expected);
+  });
+
+  test("pinching the tree zooms it, and the zoom survives a trip to the List tab", async ({
+    page,
+  }) => {
+    await seedOffloaderItems([
+      { content: "Plan the trip", children: [{ content: "Book flights" }] },
+    ]);
+    await page.goto("/offload");
+    await expect(page.locator("li")).toHaveCount(2);
+    await tab(page, "Tree").tap();
+    const diagram = page.getByRole("region", { name: "Tree diagram" });
+    await expect(diagram.getByText("100%")).toBeVisible();
+
+    const box = (await diagram.boundingBox())!;
+    const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await pinch(page, centre, 100, 200);
+    await expect(diagram.getByText("200%")).toBeVisible();
+    await pinch(page, centre, 200, 50);
+    await expect(diagram.getByText("50%")).toBeVisible();
+
+    await tab(page, "List").tap();
+    await tab(page, "Tree").tap();
+    await expect(diagram.getByText("50%")).toBeVisible();
   });
 });

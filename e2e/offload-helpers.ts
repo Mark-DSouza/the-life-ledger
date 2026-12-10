@@ -183,6 +183,22 @@ export async function touchDragRow(page: Page, from: string, to: string, offsetX
   await touch.detach();
 }
 
+/** Two fingers about `centre`, moving from `fromGap` to `toGap` pixels apart
+ * along a horizontal line: a pinch out when `toGap` is the larger. */
+export async function pinch(page: Page, centre: TouchPoint, fromGap: number, toGap: number) {
+  const fingers = (gap: number): TouchPoint[] => [
+    { x: centre.x - gap / 2, y: centre.y },
+    { x: centre.x + gap / 2, y: centre.y },
+  ];
+  const touch = await touchInput(page);
+  await touch.send("touchStart", fingers(fromGap));
+  for (let i = 1; i <= 10; i++) {
+    await touch.send("touchMove", fingers(fromGap + ((toGap - fromGap) * i) / 10));
+  }
+  await touch.send("touchEnd", []);
+  await touch.detach();
+}
+
 /** Every node the tree diagram draws, as `[depth, content, parent's
  * content]` (null parent for a root), in drawing order. Depth counts from 1,
  * as `renderedTree`'s does. Content comes from the node's <title>, since its
