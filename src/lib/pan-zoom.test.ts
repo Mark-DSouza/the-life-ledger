@@ -1,6 +1,14 @@
 /// <reference types="bun" />
 import { describe, expect, test } from "bun:test";
-import { MAX_SCALE, MIN_SCALE, pinchView, zoomAround, type View } from "./pan-zoom";
+import {
+  FIT_MIN_SCALE,
+  MAX_SCALE,
+  MIN_SCALE,
+  pinchView,
+  startView,
+  zoomAround,
+  type View,
+} from "./pan-zoom";
 
 /** Where a drawing-space point lands on screen under `view`. */
 const toScreen = (v: View, x: number, y: number) => [x * v.scale + v.x, y * v.scale + v.y];
@@ -69,5 +77,23 @@ describe("pinchView", () => {
     const spot = { x: 50, y: 50 };
     const moved = { x: 60, y: 70 };
     expect(pinchView(view, [spot, spot], [moved, moved])).toEqual({ x: 15, y: 25, scale: 1 });
+  });
+});
+
+describe("startView", () => {
+  test("is 100% at the origin when the drawing fits the frame's width", () => {
+    expect(startView(400, 430)).toEqual({ x: 0, y: 0, scale: 1 });
+  });
+
+  test("zooms out until a drawing wider than the frame fits it", () => {
+    expect(startView(400, 300)).toEqual({ x: 0, y: 0, scale: 0.75 });
+  });
+
+  test("zooms out no further than FIT_MIN_SCALE, however wide the drawing", () => {
+    expect(startView(10_000, 300).scale).toBe(FIT_MIN_SCALE);
+  });
+
+  test("is 100% for a frame with no size yet, such as a hidden tab", () => {
+    expect(startView(400, 0).scale).toBe(1);
   });
 });

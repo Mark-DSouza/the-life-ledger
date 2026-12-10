@@ -5,13 +5,28 @@
 
 export type View = { x: number; y: number; scale: number };
 
+export type Point = { x: number; y: number };
+
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 3;
+/** How far the starting view zooms out to fit a wide drawing: below this,
+ * labels grow too small to read, and the drawing is left to pan instead. */
+export const FIT_MIN_SCALE = 0.5;
+
+/** The view a drawing `contentWidth` wide opens at in a frame `frameWidth`
+ * wide: 100% if it fits, otherwise zoomed out until it does, down to
+ * FIT_MIN_SCALE. Width only: a tall tree scrolls down naturally, and a deep
+ * one would otherwise be cut off at the frame's right edge. A frame with no
+ * width (not laid out yet, or a hidden tab) gets 100%. */
+export function startView(contentWidth: number, frameWidth: number): View {
+  const fit = frameWidth > 0 && contentWidth > frameWidth ? frameWidth / contentWidth : 1;
+  return { x: 0, y: 0, scale: Math.max(FIT_MIN_SCALE, fit) };
+}
 
 /** `view` zoomed by `factor` about `origin`, a point in the frame's own
  * coordinates, which stays where it is on screen. The scale is clamped to
  * [MIN_SCALE, MAX_SCALE]. */
-export function zoomAround(view: View, factor: number, origin: { x: number; y: number }): View {
+export function zoomAround(view: View, factor: number, origin: Point): View {
   const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
   const k = scale / view.scale;
   return {
@@ -20,8 +35,6 @@ export function zoomAround(view: View, factor: number, origin: { x: number; y: n
     y: origin.y - (origin.y - view.y) * k,
   };
 }
-
-type Point = { x: number; y: number };
 
 const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
 const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });

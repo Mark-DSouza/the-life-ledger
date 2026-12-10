@@ -508,6 +508,43 @@ test("a row glows at rest, and the dragged row and its ghost take the stronger d
   await expect(card("First")).not.toHaveClass(/\bsynthwave-dragging\b/);
 });
 
+/** The diagram's drawing frame: the box its pan/zoom content is clipped to. */
+const diagramFrame = (page: Page) =>
+  page.getByRole("region", { name: "Tree diagram" }).locator(".overflow-hidden").first();
+
+/** Whether the label of the node titled `content` lies wholly inside the
+ * diagram's frame, horizontally. */
+async function labelFitsFrame(page: Page, content: string) {
+  const frame = (await diagramFrame(page).boundingBox())!;
+  const label = (await page
+    .getByRole("region", { name: "Tree diagram" })
+    .locator("[data-node-id]", { has: page.locator(`title:text-is("${content}")`) })
+    .locator("text")
+    .boundingBox())!;
+  return label.x >= frame.x && label.x + label.width <= frame.x + frame.width;
+}
+
+const FOUR_TIERS = [
+  {
+    content: "Redo the kitchen backsplash",
+    children: [
+      {
+        content: "Pick tile pattern",
+        children: [{ content: "Order sample tiles", children: [{ content: "Check the delivery date" }] }],
+      },
+    ],
+  },
+];
+
+test("a four-tier tree opens whole, at 100%, beside the list", async ({ page }) => {
+  await seedOffloaderItems(FOUR_TIERS);
+  await page.goto("/offload");
+  await expect(page.locator("li")).toHaveCount(4);
+  const diagram = page.getByRole("region", { name: "Tree diagram" });
+  await expect(diagram.getByText("100%")).toBeVisible();
+  expect(await labelFitsFrame(page, "Check the delivery date")).toBe(true);
+});
+
 test("wide screens show both panels side by side, with no tabs", async ({ page }) => {
   await page.goto("/offload");
   const list = page.getByRole("region", { name: "List" });
@@ -525,6 +562,24 @@ test.describe("phone layout", () => {
 
   const tab = (page: Page, name: "List" | "Tree") =>
     page.getByRole("tablist", { name: "Offloader view" }).getByRole("tab", { name });
+
+  test("a four-tier tree too wide for the Tree tab opens zoomed out to fit", async ({ page }) => {
+    await seedOffloaderItems(FOUR_TIERS);
+    await page.goto("/offload");
+    await expect(page.locator("li")).toHaveCount(4);
+    // The tab was hidden, with no width to fit to, until now.
+    await tab(page, "Tree").tap();
+    const diagram = page.getByRole("region", { name: "Tree diagram" });
+    await expect(diagram.getByText("100%")).toHaveCount(0);
+    expect(await labelFitsFrame(page, "Check the delivery date")).toBe(true);
+
+    // Reset returns to that starting view, not to 100%.
+    const zoom = await diagram.getByText(/^\d+%$/).textContent();
+    await diagram.getByRole("button", { name: "Zoom in" }).tap();
+    await expect(diagram.getByText(zoom!, { exact: true })).toHaveCount(0);
+    await diagram.getByRole("button", { name: "Reset view" }).tap();
+    await expect(diagram.getByText(zoom!, { exact: true })).toBeVisible();
+  });
 
   test("List and Tree are tabs, each panel taking the whole screen", async ({ page }) => {
     const root = "Plan the long weekend trip down to the coast";

@@ -1,21 +1,26 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { layoutTree } from "@/lib/offloader-layout";
-import { pinchView, zoomAround, type View } from "@/lib/pan-zoom";
+import { pinchView, startView, zoomAround, type Point, type View } from "@/lib/pan-zoom";
 import type { OffloaderTree } from "@/lib/use-offloader-tree";
 import { cn } from "@/lib/utils";
 
 // The "Distrowatch classic" diagram: thin dot nodes, smooth bezier branch
-// lines, tiers flowing left to right, no time axis.
-const TIER_WIDTH = 130;
+// lines, tiers flowing left to right, no time axis. Sized so a four-tier
+// tree, labels included, fits the desktop two-column panel at 100%; a
+// deeper one opens zoomed out to fit (see `startView`).
+const TIER_WIDTH = 100;
 const ROW_HEIGHT = 28;
-/** Room around the drawn points, and to the right of the deepest tier for
- * its labels. */
+/** Room above, below and left of the drawn points. */
 const PADDING = 16;
-const LABEL_ROOM = TIER_WIDTH;
-const LABEL_CHARS = 18;
+/** A label is at most LABEL_CHARS long at LABEL_FONT_SIZE: about 80px,
+ * which with its 9px offset and its halo stays short of the next tier's
+ * dot. */
+const LABEL_CHARS = 15;
+const LABEL_FONT_SIZE = 10;
+/** Room right of the deepest tier, for its labels. */
+const LABEL_ROOM = 96;
 
-const DEFAULT_VIEW: View = { x: 0, y: 0, scale: 1 };
 /** One zoom-button press. */
 const ZOOM_STEP = 1.2;
 
@@ -23,16 +28,45 @@ function truncate(s: string, n: number) {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
 
+/** Where a pointer or wheel event lands in `el`'s own coordinates. */
+function pointIn(el: Element, e: { clientX: number; clientY: number }): Point {
+  const rect = el.getBoundingClientRect();
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
 /** Drag-to-pan, pinch and wheel zoom over a frame whose content is moved by
  * a CSS transform. One pointer down pans; a second turns the gesture into a
  * pinch. `zoomBy` is exported for the on-screen buttons, which zoom about
- * the frame's centre. */
-function usePanZoom() {
+ * the frame's centre.
+ *
+ * The view starts at `startView` for the drawing's width, worked out the
+ * first time there is both a drawing and a frame with a width to fit it to
+ * (a hidden tab has none until it is shown); `reset` returns there. */
+function usePanZoom(contentWidth: number, hasContent: boolean) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState(DEFAULT_VIEW);
+  const [start, setStart] = useState<View | null>(null);
+  const [view, setView] = useState<View>(() => startView(0, 0));
   /** Each pointer down on the frame, at its last position in the frame's
    * own coordinates. */
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pointers = useRef(new Map<number, Point>());
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || !hasContent || start) return;
+    const fit = () => {
+      if (frame.clientWidth === 0) return false;
+      const fitted = startView(contentWidth, frame.clientWidth);
+      setStart(fitted);
+      setView(fitted);
+      return true;
+    };
+    if (fit()) return;
+    const observer = new ResizeObserver(() => {
+      if (fit()) observer.disconnect();
+    });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [contentWidth, hasContent, start]);
 
   // A native listener, because React's wheel handler is passive and can't
   // stop the page scrolling under the zoom.
@@ -41,8 +75,7 @@ function usePanZoom() {
     if (!frame) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = frame.getBoundingClientRect();
-      const origin = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const origin = pointIn(frame, e);
       setView((v) => zoomAround(v, Math.exp(-e.deltaY * 0.0015), origin));
     };
     frame.addEventListener("wheel", onWheel, { passive: false });
@@ -55,24 +88,20 @@ function usePanZoom() {
     setView((v) => zoomAround(v, factor, origin));
   };
 
-  const toFrame = (e: PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
   const release = (e: PointerEvent<HTMLDivElement>) => pointers.current.delete(e.pointerId);
 
   const handlers = {
     onPointerDown(e: PointerEvent<HTMLDivElement>) {
       // A third finger has no part in a pan or a pinch.
       if (e.button !== 0 || pointers.current.size >= 2) return;
-      pointers.current.set(e.pointerId, toFrame(e));
+      pointers.current.set(e.pointerId, pointIn(e.currentTarget, e));
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove(e: PointerEvent<HTMLDivElement>) {
       const active = pointers.current;
       const from = active.get(e.pointerId);
       if (!from) return;
-      const to = toFrame(e);
+      const to = pointIn(e.currentTarget, e);
       const other = [...active].find(([id]) => id !== e.pointerId)?.[1];
       active.set(e.pointerId, to);
       if (other) {
@@ -85,7 +114,9 @@ function usePanZoom() {
     onPointerCancel: release,
   };
 
-  return { frameRef, view, handlers, zoomBy, reset: () => setView(DEFAULT_VIEW) };
+  const reset = () => setView(start ?? startView(0, 0));
+
+  return { frameRef, view, handlers, zoomBy, reset };
 }
 
 /** The tree diagram: the same items as the list, from the same tree-state
@@ -105,7 +136,11 @@ export function OffloaderTreePanel({
     () => layoutTree(diagramRows, { tierWidth: TIER_WIDTH, rowHeight: ROW_HEIGHT }),
     [diagramRows],
   );
-  const { frameRef, view, handlers, zoomBy, reset } = usePanZoom();
+  const drawingWidth = PADDING + layout.width + LABEL_ROOM;
+  const { frameRef, view, handlers, zoomBy, reset } = usePanZoom(
+    drawingWidth,
+    !loading && layout.nodes.length > 0,
+  );
 
   return (
     <section
@@ -127,7 +162,8 @@ export function OffloaderTreePanel({
         </span>
       </div>
 
-      <div className="relative h-[28rem] overflow-hidden rounded-lg border border-border bg-card max-lg:h-auto max-lg:flex-1">
+      {/* No fill of its own: the panel's grid backdrop shows through. */}
+      <div className="relative h-[28rem] overflow-hidden rounded-lg border border-border max-lg:h-auto max-lg:flex-1">
         <div
           ref={frameRef}
           {...handlers}
@@ -146,7 +182,7 @@ export function OffloaderTreePanel({
               }}
             >
               <svg
-                width={layout.width + LABEL_ROOM + PADDING * 2}
+                width={drawingWidth}
                 height={layout.height + PADDING * 2}
                 className="block overflow-visible"
               >
@@ -190,17 +226,19 @@ export function OffloaderTreePanel({
                         <text
                           x={9}
                           y={4}
-                          fontSize={11}
-                          // A halo in the backdrop's colour, painted under the
-                          // glyphs, so a branch passing behind a label is cut
-                          // away around it rather than struck through it.
+                          fontSize={LABEL_FONT_SIZE}
+                          // A halo in the panel's background colour (the grid
+                          // backdrop's lines are drawn over --background),
+                          // painted under the glyphs, so a branch or grid
+                          // line passing behind a label is cut away around
+                          // it rather than struck through it.
                           paintOrder="stroke"
                           strokeWidth={4}
                           strokeLinejoin="round"
                           // Done is dimmed, not struck through: the halo would
                           // paint over a line-through too.
                           className={cn(
-                            "fill-current stroke-card",
+                            "fill-current stroke-background",
                             node.done ? "text-tertiary" : "text-foreground",
                           )}
                         >
